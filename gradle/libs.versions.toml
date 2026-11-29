@@ -17,6 +17,7 @@ spotless = "8.11.0"
 geckoview = { module = "org.mozilla.geckoview:geckoview-arm64-v8a", version.ref = "geckoview" }
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version = "20260814" }
 androidx-swiperefreshlayout = { module = "androidx.swiperefreshlayout:swiperefreshlayout", version.ref = "androidx-swiperefreshlayout" }
 
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidx-test-core" }

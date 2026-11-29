@@ -35,6 +35,9 @@ class SettingsActivity : Activity() {
             finish()
         }
         findViewById<Button>(R.id.save).setOnClickListener { save() }
+        findViewById<TextView>(R.id.version_info).text =
+            getString(R.string.app_version_info, BuildConfig.VERSION_NAME)
+        findViewById<Button>(R.id.check_update).setOnClickListener { AppUpdater.checkForUpdate(this) }
         input.doAfterTextChanged { invalid.visibility = View.GONE }
         input.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_DONE) save()

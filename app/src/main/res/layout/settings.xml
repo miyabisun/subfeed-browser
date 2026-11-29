@@ -51,5 +51,19 @@
             android:layout_gravity="end"
             android:layout_marginTop="16dp"
             android:text="@string/save" />
+
+        <TextView
+            android:id="@+id/version_info"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:textColor="@color/muted"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/check_update"
+            style="@style/Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/update_check_button" />
     </LinearLayout>
 </ScrollView>
