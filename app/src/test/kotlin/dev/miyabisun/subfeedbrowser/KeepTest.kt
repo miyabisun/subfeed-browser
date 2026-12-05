@@ -116,4 +116,26 @@ class KeepTest {
         assertFalse("its first page", listMoved(Screen.VIDEO, null, "https://feed.example/"))
         assertFalse(listMoved(Screen.VIDEO, "https://feed.example/", null))
     }
+
+    @Test
+    fun clearsKeptHeaderOnlyWhenTheListActuallyLoadsAnotherPage() {
+        assertTrue(clearsKeptOnPageStart(Screen.FEED, "https://feed.example/"))
+        assertTrue(clearsKeptOnPageStart(Screen.FEED, "https://accounts.google.com/signin"))
+        assertFalse(
+            "a plain YouTube link opens in the video screen, leaving the list page intact",
+            clearsKeptOnPageStart(Screen.FEED, "https://www.youtube.com/watch?v=aqz-KE-bpKQ"),
+        )
+        assertFalse(
+            "a short youtu.be link also opens in the video screen",
+            clearsKeptOnPageStart(Screen.FEED, "https://youtu.be/aqz-KE-bpKQ"),
+        )
+        assertFalse(
+            "a refused app intent leaves the list page intact",
+            clearsKeptOnPageStart(Screen.FEED, "intent://www.youtube.com/watch?v=aqz-KE-bpKQ"),
+        )
+        assertFalse(
+            "the video screen starting a load never clears the list's header",
+            clearsKeptOnPageStart(Screen.VIDEO, "https://www.youtube.com/watch?v=aqz-KE-bpKQ"),
+        )
+    }
 }

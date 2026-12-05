@@ -292,12 +292,20 @@ class AppTest {
     @Test
     fun opensAPlainYouTubeLinkInTheVideoScreen() {
         val page = openFeed()
+        feed.keep(56)
         feed.click("plain")
         await("the video") { browser.videoUrl.contains("youtube.com/watch?v=aqz-KE-bpKQ") }
+        await("the video below the header") { videoTop() == pixels(56) }
+        assertTrue("both show", shows(R.id.feed) && shows(R.id.video))
         back()
         await("the list in front") { browser.front == Screen.FEED }
         assertEquals(page.instance, feed.report().instance)
         assertEquals(0, leavingTheApp.hits)
+
+        // When the list actually navigates to another page without a kept header, the old edge clears.
+        val otherUrl = feed.url.replace("/feed.html?driven", "/other")
+        onMain { browser.feed.session.loadUri(otherUrl) }
+        await("the other page") { browser.feed.url == otherUrl && browser.keep == 0 }
     }
 
     @Test

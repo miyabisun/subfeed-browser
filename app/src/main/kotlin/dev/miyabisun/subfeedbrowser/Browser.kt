@@ -490,7 +490,7 @@ class Browser private constructor(
                 ) {
                     // What the list kept in view belongs to the page that is going away, and so
                     // does the whole screen a video asked for.
-                    if (screen == Screen.FEED) {
+                    if (clearsKeptOnPageStart(screen, url)) {
                         keep = 0
                         keepOver = 0
                     }

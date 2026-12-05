@@ -53,6 +53,12 @@ class FakeFeed {
                             MockResponse().setHeader("Content-Type", "text/html; charset=utf-8").setBody(page)
                         }
 
+                        "/other" -> {
+                            MockResponse()
+                                .setHeader("Content-Type", "text/html; charset=utf-8")
+                                .setBody("<!doctype html><title>other</title><p>other page</p>")
+                        }
+
                         "/command" -> {
                             reports +=
                                 Report(

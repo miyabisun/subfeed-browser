@@ -45,3 +45,13 @@ fun listMoved(
     before: String?,
     now: String?,
 ): Boolean = front == Screen.VIDEO && before != null && now != null && before != now
+
+/**
+ * Whether starting a load at `url` replaces the list page itself and should discard its kept
+ * header edge. Plain YouTube links and refused intents are turned away from the list, leaving
+ * the list page and its header intact.
+ */
+fun clearsKeptOnPageStart(
+    screen: Screen,
+    url: String,
+): Boolean = screen == Screen.FEED && route(Screen.FEED, url) is Route.Stay
