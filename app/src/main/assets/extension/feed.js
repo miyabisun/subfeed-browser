@@ -1,23 +1,31 @@
 // Runs in pages that are not YouTube or Google: the list of videos and its sign-in.
-// Tells the page it is inside this app, and passes on its requests to open a video.
+// Tells the page it is inside this app, and passes on its requests to open a video or check for updates.
 document.documentElement.dataset.videoHost = "1";
+document.documentElement.dataset.videoHostUpdate = "1";
 
 function tellApp(message) {
-  browser.runtime.sendNativeMessage("browser", message);
+  return browser.runtime.sendNativeMessage("browser", message).catch(() => {});
 }
+
+tellApp({ type: "host-info" }).then((version) => {
+  if (typeof version === "string" && version) {
+    document.documentElement.dataset.videoHostVersion = version;
+  }
+});
 
 window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== location.origin) return;
   const message = event.data;
-  if (
-    !message ||
-    message.source !== "youtube-sub-feed" ||
-    message.type !== "open-video"
-  )
+  if (!message || message.source !== "youtube-sub-feed") return;
+  if (message.type === "open-video") {
+    if (typeof message.url !== "string") return;
+    // The app checks the address again before it opens anything.
+    tellApp({ type: message.type, url: message.url });
     return;
-  if (typeof message.url !== "string") return;
-  // The app checks the address again before it opens anything.
-  tellApp({ type: message.type, url: message.url });
+  }
+  if (message.type === "check-update") {
+    tellApp({ type: message.type });
+  }
 });
 
 // What the page marks with data-video-host-keep stays in view above an open video. The app

@@ -1,6 +1,8 @@
 package dev.miyabisun.subfeedbrowser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RouteTest {
@@ -136,5 +138,17 @@ class RouteTest {
             assertEquals(url, Route.Refuse, route(Screen.VIDEO, url))
             assertEquals(url, Route.Refuse, route(Screen.FEED, url))
         }
+    }
+
+    @Test
+    fun recognizesFeedUpdateAndHostInfoMessages() {
+        assertTrue(asksToCheckUpdate("check-update"))
+        assertFalse(asksToCheckUpdate("open-video"))
+        assertFalse(asksToCheckUpdate(null))
+        assertFalse(asksToCheckUpdate(123))
+
+        assertTrue(asksForHostInfo("host-info"))
+        assertFalse(asksForHostInfo("check-update"))
+        assertFalse(asksForHostInfo(null))
     }
 }

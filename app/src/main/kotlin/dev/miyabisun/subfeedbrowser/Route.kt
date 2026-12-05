@@ -81,6 +81,12 @@ fun openVideoUrl(
     return url.takeIf { WebAddress.parse(it)?.isYouTube == true }
 }
 
+/** Whether a feed page asked the app to check for a newer release. */
+fun asksToCheckUpdate(type: Any?): Boolean = type == "check-update"
+
+/** Whether the extension asked for the app's own version metadata. */
+fun asksForHostInfo(type: Any?): Boolean = type == "host-info"
+
 /** The feed address to save for what the user typed, or null when it cannot be opened. */
 fun feedUrl(input: String): String? {
     val typed = input.trim()

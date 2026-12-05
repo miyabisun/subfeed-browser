@@ -477,6 +477,22 @@ class AppTest {
         assertTrue("re-enabling PiP persists", settings.pipEnabled)
     }
 
+    @Test
+    fun checksForUpdatesWhenTheFeedAsks() {
+        val page = openFeed()
+        assertEquals("the page knows the host can check updates", "1", page.videoHostUpdate)
+        await("the host version to reach the page") { feed.hostVersion == BuildConfig.VERSION_NAME }
+
+        feed.click("check-update")
+        val checkTitle = context.getString(R.string.update_check_title)
+        await("update check dialog to appear") {
+            val root = instrumentation.uiAutomation.rootInActiveWindow ?: return@await false
+            root.findAccessibilityNodeInfosByText(checkTitle).isNotEmpty() ||
+                root.findAccessibilityNodeInfosByText("新しいバージョン").isNotEmpty()
+        }
+        back()
+    }
+
     /** Start the app with a list nothing answers for. Returns the port a list can be started on. */
     private fun openFeedOutOfReach(): Int {
         val port = ServerSocket(0).use { it.localPort }

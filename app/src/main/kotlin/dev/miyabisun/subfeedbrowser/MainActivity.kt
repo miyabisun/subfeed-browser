@@ -256,6 +256,8 @@ class MainActivity :
         requestedOrientation = orientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
+    override fun checkForUpdate() = AppUpdater.checkForUpdate(this)
+
     override fun close() = finish()
 
     override fun choose(

@@ -94,6 +94,9 @@ class Browser private constructor(
         /** Open Android's share sheet for what a page wants to share. Returns whether it opened. */
         fun share(content: ShareContent): Boolean
 
+        /** Run the in-app release update check on behalf of the host page. */
+        fun checkForUpdate()
+
         fun close()
     }
 
@@ -729,6 +732,13 @@ class Browser private constructor(
             ): GeckoResult<Any>? {
                 if (sender.session !== feed.session || !sender.isTopLevel || message !is JSONObject) return null
                 val type = message.opt("type")
+                if (asksForHostInfo(type)) {
+                    return GeckoResult.fromValue(BuildConfig.VERSION_NAME)
+                }
+                if (asksToCheckUpdate(type)) {
+                    window?.checkForUpdate()
+                    return null
+                }
                 openVideoUrl(type, message.opt("url"))?.let(::openVideo)
                 keepBottom(type, message.opt("bottom"))?.let {
                     keep = it

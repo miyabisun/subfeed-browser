@@ -30,6 +30,7 @@
       <button id="sign-in">sign in</button>
       <button id="google-window">google window</button>
       <button id="share">share</button>
+      <button id="check-update">check update</button>
       <select id="group"><option value="">all</option><option value="1">one</option><option value="2">two</option></select>
     </div>
     <script>
@@ -83,6 +84,9 @@
       document.getElementById("share").onclick = () =>
         navigator.share?.({ title: "Big Buck Bunny", url: `https://youtu.be/${VIDEOS[0]}` }).catch(() => {});
 
+      document.getElementById("check-update").onclick = () =>
+        send({ source: "youtube-sub-feed", type: "check-update" });
+
       // Counts the times this page was loaded on this device: it only grows if cookies survive a restart.
       const visits = Number(/(?:^|; )visits=(\d+)/.exec(document.cookie)?.[1] ?? 0) + 1;
       document.cookie = `visits=${visits}; max-age=31536000; path=/`;
@@ -115,8 +119,10 @@
       if (location.search.includes("driven")) {
         setInterval(async () => {
           const host = document.documentElement.dataset.videoHost ?? "";
+          const hostUpdate = document.documentElement.dataset.videoHostUpdate ?? "";
+          const hostVersion = document.documentElement.dataset.videoHostVersion ?? "";
           const group = document.getElementById("group").value;
-          const response = await fetch(`/command?instance=${instance}&y=${Math.round(scrollY)}&host=${host}&presses=${presses}&pulls=${pulls}&group=${group}&ratio=${devicePixelRatio}`);
+          const response = await fetch(`/command?instance=${instance}&y=${Math.round(scrollY)}&host=${host}&hostUpdate=${hostUpdate}&hostVersion=${encodeURIComponent(hostVersion)}&presses=${presses}&pulls=${pulls}&group=${group}&ratio=${devicePixelRatio}`);
           const command = await response.json();
           if (command.scrollTo !== undefined) scrollTo(0, command.scrollTo);
           if (command.click) document.getElementById(command.click).click();

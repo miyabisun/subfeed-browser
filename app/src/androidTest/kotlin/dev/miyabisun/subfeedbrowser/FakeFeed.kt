@@ -19,6 +19,7 @@ class FakeFeed {
         val instance: String,
         val scrollY: Int,
         val videoHost: String,
+        val videoHostUpdate: String = "",
         /** The clicks its header got, pressed by the user or made up by a script. */
         val presses: Int = 0,
         /** The pulls down from its top that reached the page. */
@@ -32,6 +33,10 @@ class FakeFeed {
     private var server = MockWebServer()
     private val commands = LinkedBlockingQueue<String>()
     private val reports = LinkedBlockingQueue<Report>()
+
+    @Volatile
+    var hostVersion: String = ""
+        private set
     private val page =
         InstrumentationRegistry
             .getInstrumentation()
@@ -60,11 +65,13 @@ class FakeFeed {
                         }
 
                         "/command" -> {
+                            hostVersion = address.queryParameter("hostVersion").orEmpty()
                             reports +=
                                 Report(
                                     address.queryParameter("instance").orEmpty(),
                                     address.queryParameter("y")?.toIntOrNull() ?: -1,
                                     address.queryParameter("host").orEmpty(),
+                                    address.queryParameter("hostUpdate").orEmpty(),
                                     address.queryParameter("presses")?.toIntOrNull() ?: 0,
                                     address.queryParameter("pulls")?.toIntOrNull() ?: 0,
                                     address.queryParameter("group").orEmpty(),
