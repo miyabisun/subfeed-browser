@@ -13,6 +13,7 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.GeckoSession.PromptDelegate
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.OrientationController
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
@@ -27,7 +28,13 @@ data class Failure(
 class Page(
     val screen: Screen,
 ) {
-    val session = GeckoSession(GeckoSessionSettings.Builder().suspendMediaWhenInactive(true).build())
+    val session =
+        GeckoSession(
+            GeckoSessionSettings
+                .Builder()
+                .suspendMediaWhenInactive(screen != Screen.VIDEO)
+                .build(),
+        )
     var url: String? = null
     var canGoBack = false
     var fullScreen = false
@@ -49,6 +56,8 @@ class Page(
 class Browser private constructor(
     context: Context,
 ) {
+    private val appContext = context.applicationContext
+
     /** The Activity, while there is one. */
     interface Window {
         /** Show the state of this browser. */
@@ -208,6 +217,25 @@ class Browser private constructor(
     var keepOver = 0
         private set
 
+    /** The active GeckoView media session of the video screen, if any. */
+    private var mediaSession: MediaSession? = null
+
+    /** Whether the video screen is currently playing media. */
+    var mediaPlaying = false
+        private set
+
+    /** Title and artist reported by YouTube's MediaSession for notifications. */
+    var mediaTitle: String? = null
+        private set
+    var mediaArtist: String? = null
+        private set
+
+    /** Dimensions of the active video element when reported, for PiP aspect ratio. */
+    var mediaWidth = 0
+        private set
+    var mediaHeight = 0
+        private set
+
     var window: Window? = null
         set(value) {
             field = value
@@ -344,8 +372,34 @@ class Browser private constructor(
         afterExtension = null
     }
 
+    /** Resume media playback on the video screen, e.g. from the playback notification. */
+    fun playMedia() {
+        mediaSession?.play()
+    }
+
+    /** Pause media playback on the video screen, e.g. from the playback notification. */
+    fun pauseMedia() {
+        mediaSession?.pause()
+    }
+
+    /** Toggle media playback on the video screen, e.g. from Picture-in-Picture controls. */
+    fun toggleMedia() {
+        if (mediaPlaying) pauseMedia() else playMedia()
+    }
+
+    /** Stop media playback and dismiss the ongoing playback service. */
+    fun stopMedia() {
+        mediaSession?.pause()
+        mediaSession?.stop()
+        mediaPlaying = false
+        activate()
+        MediaPlaybackService.stop(appContext)
+        window?.render()
+    }
+
     private fun openVideo(url: String) {
         // A fresh session each time: back then runs out at the video the list opened.
+        resetMedia()
         video?.session?.close()
         val page = open(Screen.VIDEO)
         extension?.let { page.session.webExtensionController.setMessageDelegate(it, videoMessages, NATIVE_APP) }
@@ -373,6 +427,7 @@ class Browser private constructor(
     }
 
     private fun closeVideo() {
+        resetMedia()
         video?.session?.close()
         video = null
         front = Screen.FEED
@@ -380,15 +435,30 @@ class Browser private constructor(
         activate()
     }
 
+    private fun resetMedia() {
+        mediaSession = null
+        mediaPlaying = false
+        mediaTitle = null
+        mediaArtist = null
+        mediaWidth = 0
+        mediaHeight = 0
+        MediaPlaybackService.stop(appContext)
+    }
+
+    private fun syncPlaybackService() {
+        MediaPlaybackService.sync(appContext, mediaTitle, mediaArtist, mediaPlaying)
+    }
+
     /**
      * Pages run while the Activity is visible and rest, with their media paused, while it is not.
      * The list keeps running behind a video: a resting page's scripts stop, and the list may
-     * still be recording that the video was opened.
+     * still be recording that the video was opened. A playing video also stays active while the
+     * Activity is stopped so background playback continues when the screen turns off.
      */
     private fun activate() {
         val visible = window != null
         feed.session.setActive(visible)
-        video?.session?.setActive(visible)
+        video?.session?.setActive(visible || shouldKeepMediaActive(Screen.VIDEO, mediaPlaying))
         popup?.session?.setActive(visible)
     }
 
@@ -562,6 +632,89 @@ class Browser private constructor(
                     return GeckoResult.fromValue(answer)
                 }
             }
+        if (screen == Screen.VIDEO) {
+            session.mediaSessionDelegate =
+                object : MediaSession.Delegate {
+                    override fun onActivated(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                    ) {
+                        if (video !== page) return
+                        this@Browser.mediaSession = mediaSession
+                    }
+
+                    override fun onDeactivated(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                    ) {
+                        if (video !== page) return
+                        resetMedia()
+                        activate()
+                        window?.render()
+                    }
+
+                    override fun onMetadata(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                        meta: MediaSession.Metadata,
+                    ) {
+                        if (video !== page) return
+                        mediaTitle = meta.title
+                        mediaArtist = meta.artist
+                        syncPlaybackService()
+                    }
+
+                    override fun onPlay(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                    ) {
+                        if (video !== page) return
+                        this@Browser.mediaSession = mediaSession
+                        mediaPlaying = true
+                        activate()
+                        syncPlaybackService()
+                        window?.render()
+                    }
+
+                    override fun onPause(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                    ) {
+                        if (video !== page) return
+                        mediaPlaying = false
+                        activate()
+                        syncPlaybackService()
+                        window?.render()
+                    }
+
+                    override fun onStop(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                    ) {
+                        if (video !== page) return
+                        mediaPlaying = false
+                        activate()
+                        MediaPlaybackService.stop(appContext)
+                        window?.render()
+                    }
+
+                    override fun onFullscreen(
+                        session: GeckoSession,
+                        mediaSession: MediaSession,
+                        enabled: Boolean,
+                        meta: MediaSession.ElementMetadata?,
+                    ) {
+                        if (video !== page || meta == null) return
+                        val width = safeDimension(meta.width)
+                        val height = safeDimension(meta.height)
+                        if (width > 0 && height > 0) {
+                            mediaWidth = width
+                            mediaHeight = height
+                            window?.render()
+                        }
+                    }
+                }
+        }
         session.promptDelegate = prompts
         if (attach) session.open(runtime)
         return page

@@ -2,10 +2,15 @@ package dev.miyabisun.subfeedbrowser
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Rect
+import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,6 +18,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Rational
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -123,6 +129,21 @@ class MainActivity :
         browser.configurationChanged(configuration)
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        render()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!isInPictureInPictureMode && canAutoEnterPip()) {
+            enterPictureInPictureMode(buildPipParams(autoEnter = true))
+        }
+    }
+
     override fun onStop() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
         browser.window = null
@@ -141,22 +162,23 @@ class MainActivity :
 
     override fun render() {
         val page = browser.frontPage
+        val pip = isInPictureInPictureMode
         // A window the list opened covers the list and YouTube; they come back when it closes.
-        val popup = page.screen == Screen.POPUP
+        val popup = !pip && page.screen == Screen.POPUP
         val video = page.screen == Screen.VIDEO
-        val immersive = browser.immersive
+        val immersive = pip || browser.immersive
         // The top of the list that stays in view above YouTube: its header, if it marks one,
         // and what the header has opened under itself.
-        val kept = if (video) keptAbove(browser.keep, browser.keepOver, feedView.height, immersive) else 0
-        show(feedView, browser.feed.session, !popup && (!video || kept > 0))
+        val kept = if (video && !pip) keptAbove(browser.keep, browser.keepOver, feedView.height, immersive) else 0
+        show(feedView, browser.feed.session, !pip && !popup && (!video || kept > 0))
         show(videoView, browser.video?.session, video)
         show(popupView, browser.popup?.session, popup)
         pull.visibility = videoView.visibility
         for (view in listOf(pull, progress, failure)) lower(view, kept)
         // The indicator turns until the page is read again; the layout takes no pull meanwhile.
-        val pulls = browser.pulls || page.reloading
+        val pulls = !pip && (browser.pulls || page.reloading)
         if (pull.isEnabled != pulls) pull.isEnabled = pulls
-        pull.isRefreshing = page.reloading
+        pull.isRefreshing = !pip && page.reloading
         if (focused != page.screen) {
             // The keyboard types into the page in front, though the list may still show above it.
             focused = page.screen
@@ -166,7 +188,7 @@ class MainActivity :
                 Screen.POPUP -> popupView
             }.requestFocus()
         }
-        val failed = page.failure
+        val failed = if (pip) null else page.failure
         failure.visibility = if (failed == null) View.GONE else View.VISIBLE
         if (failed != null) {
             failureReason.setText(failed.reason.text)
@@ -175,13 +197,51 @@ class MainActivity :
             changeUrl.visibility = if (page.screen == Screen.FEED) View.VISIBLE else View.GONE
         }
         progress.progress = page.progress
-        progress.visibility = if (failed == null && page.progress < 100) View.VISIBLE else View.GONE
+        progress.visibility = if (!pip && failed == null && page.progress < 100) View.VISIBLE else View.GONE
         window.insetsController?.let { bars ->
             bars.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             val all = WindowInsets.Type.systemBars()
             if (immersive) bars.hide(all) else bars.show(all)
         }
+        updatePipParams()
         pad()
+    }
+
+    private fun canAutoEnterPip(): Boolean =
+        shouldAutoEnterPip(
+            enabled = settings.pipEnabled,
+            screen = browser.frontPage.screen,
+            playing = browser.mediaPlaying,
+            hasFailure = browser.frontPage.failure != null,
+        )
+
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
+        val (w, h) = pipAspectRatio(browser.mediaWidth, browser.mediaHeight)
+        val iconRes = if (browser.mediaPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play
+        val label = getString(if (browser.mediaPlaying) R.string.media_pause else R.string.media_play)
+        val toggleIntent =
+            PendingIntent.getService(
+                this,
+                10,
+                Intent(this, MediaPlaybackService::class.java).setAction(MediaPlaybackService.ACTION_TOGGLE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val action = RemoteAction(Icon.createWithResource(this, iconRes), label, label, toggleIntent)
+        val sourceRect = Rect()
+        val builder =
+            PictureInPictureParams
+                .Builder()
+                .setAspectRatio(Rational(w, h))
+                .setActions(listOf(action))
+                .setAutoEnterEnabled(autoEnter)
+        if (videoView.getGlobalVisibleRect(sourceRect) && !sourceRect.isEmpty) {
+            builder.setSourceRectHint(sourceRect)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        runCatching { setPictureInPictureParams(buildPipParams(autoEnter = canAutoEnterPip())) }
     }
 
     override fun openInBrowser(url: String) {
@@ -324,8 +384,8 @@ class MainActivity :
         val keyboard = WindowInsets.Type.ime()
         val types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or keyboard
         val inset = systemBars.getInsets(types)
-        if (browser.immersive) {
-            root.setPadding(0, 0, 0, systemBars.getInsets(keyboard).bottom)
+        if (isInPictureInPictureMode || browser.immersive) {
+            root.setPadding(0, 0, 0, if (isInPictureInPictureMode) 0 else systemBars.getInsets(keyboard).bottom)
         } else {
             root.setPadding(inset.left, inset.top, inset.right, inset.bottom)
         }

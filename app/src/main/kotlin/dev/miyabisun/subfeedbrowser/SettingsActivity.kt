@@ -1,7 +1,9 @@
 package dev.miyabisun.subfeedbrowser
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -9,6 +11,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.TextView
 
@@ -35,6 +38,14 @@ class SettingsActivity : Activity() {
             finish()
         }
         findViewById<Button>(R.id.save).setOnClickListener { save() }
+        val pipEnabled = findViewById<CheckBox>(R.id.pip_enabled)
+        pipEnabled.isChecked = settings.pipEnabled
+        pipEnabled.setOnCheckedChangeListener { _, checked -> settings.pipEnabled = checked }
+        val notificationButton = findViewById<Button>(R.id.notification_permission)
+        updateNotificationButton(notificationButton)
+        notificationButton.setOnClickListener {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        }
         findViewById<TextView>(R.id.version_info).text =
             getString(R.string.app_version_info, BuildConfig.VERSION_NAME)
         findViewById<Button>(R.id.check_update).setOnClickListener { AppUpdater.checkForUpdate(this) }
@@ -51,6 +62,26 @@ class SettingsActivity : Activity() {
             view.setPadding(inset.left, inset.top, inset.right, inset.bottom)
             WindowInsets.CONSUMED
         }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            updateNotificationButton(findViewById(R.id.notification_permission))
+        }
+    }
+
+    private fun updateNotificationButton(button: Button) {
+        val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        button.visibility = if (granted) View.GONE else View.VISIBLE
+    }
+
+    private companion object {
+        const val REQUEST_NOTIFICATIONS = 100
     }
 }
 

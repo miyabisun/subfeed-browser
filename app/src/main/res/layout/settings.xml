@@ -52,6 +52,23 @@
             android:layout_marginTop="16dp"
             android:text="@string/save" />
 
+        <CheckBox
+            android:id="@+id/pip_enabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:minHeight="48dp"
+            android:text="@string/pip_enabled"
+            android:textColor="@color/text"
+            android:textSize="15sp" />
+
+        <Button
+            android:id="@+id/notification_permission"
+            style="@style/Button"
+            android:layout_marginTop="8dp"
+            android:text="@string/playback_notification_permission"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/version_info"
             android:layout_width="wrap_content"

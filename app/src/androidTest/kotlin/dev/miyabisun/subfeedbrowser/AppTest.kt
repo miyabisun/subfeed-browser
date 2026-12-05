@@ -438,6 +438,45 @@ class AppTest {
         assertEquals(other, onMain { browser.feed.url })
     }
 
+    @Test
+    fun startsPlaybackServiceWhenVideoPlaysAndStopsItFromNotificationAction() {
+        openFeed()
+        tap("open-0")
+        await("the video playing with its foreground service") {
+            browser.mediaPlaying && MediaPlaybackService.isRunning
+        }
+
+        // Verify PiP mode engages when leaving the app while playing (and returns cleanly).
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_HOME)
+        await("picture-in-picture mode") { activity().isInPictureInPictureMode }
+
+        context.startService(
+            Intent(context, MediaPlaybackService::class.java).setAction(MediaPlaybackService.ACTION_STOP),
+        )
+        await("playback and foreground service stopped") {
+            !browser.mediaPlaying && !MediaPlaybackService.isRunning
+        }
+    }
+
+    @Test
+    fun persistsPipPreferenceInSettings() {
+        openFeed()
+        assertTrue("PiP is enabled by default", settings.pipEnabled)
+        val setup = openSettings()
+        onMain {
+            val check = setup.findViewById<android.widget.CheckBox>(R.id.pip_enabled)
+            assertTrue(check.isChecked)
+            check.performClick()
+            assertTrue(!check.isChecked)
+        }
+        assertTrue("disabling PiP persists", !settings.pipEnabled)
+        onMain {
+            setup.findViewById<android.widget.CheckBox>(R.id.pip_enabled).performClick()
+            setup.finish()
+        }
+        assertTrue("re-enabling PiP persists", settings.pipEnabled)
+    }
+
     /** Start the app with a list nothing answers for. Returns the port a list can be started on. */
     private fun openFeedOutOfReach(): Int {
         val port = ServerSocket(0).use { it.localPort }

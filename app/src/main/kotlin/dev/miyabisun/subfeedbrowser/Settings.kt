@@ -13,7 +13,13 @@ class Settings(
         get() = stored.getString(FEED_URL, null)
         set(value) = stored.edit().putString(FEED_URL, value).apply()
 
+    /** Whether leaving the app during video playback enters Picture-in-Picture automatically. */
+    var pipEnabled: Boolean
+        get() = stored.getBoolean(PIP_ENABLED, true)
+        set(value) = stored.edit().putBoolean(PIP_ENABLED, value).apply()
+
     private companion object {
         const val FEED_URL = "feed_url"
+        const val PIP_ENABLED = "pip_enabled"
     }
 }
