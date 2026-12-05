@@ -180,6 +180,20 @@ class AppTest {
     }
 
     @Test
+    fun offersTheSystemShareSheetWhenAPageShares() {
+        val page = openFeed()
+        val chooser = instrumentation.addMonitor(IntentFilter(Intent.ACTION_CHOOSER), null, true)
+        try {
+            tap("share")
+            await("the share sheet") { chooser.hits == 1 }
+            assertEquals("the list stays in front and intact", Screen.FEED, onMain { browser.front })
+            assertEquals("the list was not loaded again", page.instance, feed.report().instance)
+        } finally {
+            instrumentation.removeMonitor(chooser)
+        }
+    }
+
+    @Test
     fun givesAVideoTheWholeScreenOfAPhoneOnItsSide() {
         assumeTrue("a phone", context.resources.configuration.smallestScreenWidthDp < 600)
         openFeed()

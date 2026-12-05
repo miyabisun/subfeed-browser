@@ -82,6 +82,9 @@ class Browser private constructor(
             done: (Boolean?) -> Unit,
         )
 
+        /** Open Android's share sheet for what a page wants to share. Returns whether it opened. */
+        fun share(content: ShareContent): Boolean
+
         fun close()
     }
 
@@ -151,6 +154,23 @@ class Browser private constructor(
                     )
                 }
                 return answer
+            }
+
+            override fun onSharePrompt(
+                session: GeckoSession,
+                prompt: PromptDelegate.SharePrompt,
+            ): GeckoResult<PromptDelegate.PromptResponse>? {
+                val window = window ?: return null
+                val content =
+                    shareContent(prompt.title, prompt.text, prompt.uri)
+                        ?: return GeckoResult.fromValue(prompt.confirm(PromptDelegate.SharePrompt.Result.ABORT))
+                val result =
+                    if (window.share(content)) {
+                        PromptDelegate.SharePrompt.Result.SUCCESS
+                    } else {
+                        PromptDelegate.SharePrompt.Result.FAILURE
+                    }
+                return GeckoResult.fromValue(prompt.confirm(result))
             }
 
             private fun choice(from: PromptDelegate.ChoicePrompt.Choice): Choice =

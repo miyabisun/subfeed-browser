@@ -29,6 +29,7 @@
       <button id="channel">channel</button>
       <button id="sign-in">sign in</button>
       <button id="google-window">google window</button>
+      <button id="share">share</button>
       <select id="group"><option value="">all</option><option value="1">one</option><option value="2">two</option></select>
     </div>
     <script>
@@ -78,6 +79,9 @@
       // What the real list does to ask Google whether it may read the user's subscriptions: a window of its own.
       document.getElementById("google-window").onclick = () =>
         window.open("https://accounts.google.com/o/oauth2/v2/auth?client_id=subfeed-browser-test&response_type=token&scope=email&redirect_uri=https%3A%2F%2Fexample.com%2F");
+
+      document.getElementById("share").onclick = () =>
+        navigator.share?.({ title: "Big Buck Bunny", url: `https://youtu.be/${VIDEOS[0]}` }).catch(() => {});
 
       // Counts the times this page was loaded on this device: it only grows if cookies survive a restart.
       const visits = Number(/(?:^|; )visits=(\d+)/.exec(document.cookie)?.[1] ?? 0) + 1;

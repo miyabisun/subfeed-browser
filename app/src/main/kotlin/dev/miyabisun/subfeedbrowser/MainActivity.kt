@@ -264,6 +264,21 @@ class MainActivity :
         put(dialog) { done(agreed) }
     }
 
+    override fun share(content: ShareContent): Boolean {
+        val send =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, content.body)
+                content.subject?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
+            }
+        return try {
+            startActivity(Intent.createChooser(send, content.subject))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
     /** Put a page's question up. However it goes away, the page hears `gone` once. */
     private fun put(
         dialog: AlertDialog,
