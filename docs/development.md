@@ -129,30 +129,51 @@ adb -s DEVICE_SERIAL install -r subfeed-browser-vX.Y.Z.apk
 adb -s DEVICE_SERIAL shell am start -n dev.miyabisun.subfeedbrowser/.MainActivity
 ```
 
-`-r` は、同じ署名の既存のアプリを、データ（ログインと設定）を保ったまま更新します。
-署名の違うAPK（別のマシンでビルドしたものなど）からは上書きできません。
-アプリを削除するとログインも消えるので、署名の違う版へは入れ替えずに使い続けてください。
-リリースの `release-info.json` に、ソースのcommit、APKのSHA-256、署名証明書のSHA-256、GeckoViewの版があります。
+- `SHA256SUMS` の確認と `adb install -r` による更新は、同じリリース鍵で署名されたAPK同士でデータ（ログインと設定）を保ったまま上書きします。
+- 普段の端末更新は、アプリ内の設定画面にある **「新バージョンの確認」**（GitHub Releases の最新 APK を SHA-256 検証して `PackageInstaller` で上書き）を使います。
 
 ## リリース
 
-リリースのAPKはCIでは作りません。署名鍵をリポジトリやCIへ置かないためです。
-タグのソースから手元でビルドし、手元のAndroidのdebug鍵（`~/.android/debug.keystore`）で署名します。
-リリースのAPKは、debugビルドと違ってADBから中身を調べられないビルド（`release`）です。
+リリースの署名済み APK はタグ契機の GitHub Actions（`.github/workflows/release.yml`）でビルドし、GitHub Releases へ公開します。
 
-1. `gradle.properties` の `appVersion` を新しい版にしてcommitし、`vX.Y.Z` のタグを付けてpushします。
-   `versionCode` は 主×1000000＋副×1000＋patch で、`appVersion` から作られます。
-2. タグをcheckoutしたディレクトリで、リリースノートのファイルを渡して実行します。
+1. `gradle.properties` の `appVersion` を新しいバージョンへ更新して commit し、`vX.Y.Z` タグを push します。
+   `versionCode` は `主×1000000 + 副×1000 + patch` で `appVersion` から自動生成されます。
+2. GitHub Actions が専用リリース鍵で署名した `subfeed-browser-vX.Y.Z.apk` と `SHA256SUMS` を検証・生成し、GitHub Release を公開します。
+
+## GeckoView の月次更新
+
+GeckoView の stable バージョンはおよそ 4 週間ごと（および途中のセキュリティ修正）に Mozilla Maven（`https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml`）へ公開されます。
+
+### 1. 自動検知とタスク発行
+
+`scripts/check-geckoview.py` が `gradle/libs.versions.toml` の `geckoview` と Mozilla Maven の最新 stable を比較します。
+定期実行（`home-server/systemd/subfeed-browser/check.timer`、毎日 1 回）が新しいバージョンを検知すると、重複発行を防いだうえで `task-server` に `ready` タスクを自動作成します。
+
+```sh
+# 手動確認のみ
+python3 scripts/check-geckoview.py
+
+# gradle/libs.versions.toml の geckoview 行だけを更新
+python3 scripts/check-geckoview.py --apply
+
+# ユニットテスト
+python3 -B scripts/test-check-geckoview.py
+```
+
+### 2. 更新・検証手順（ログインを消さない確認方法）
+
+1. `python3 scripts/check-geckoview.py --apply` で `gradle/libs.versions.toml` の `geckoview` を最新 stable へ上げる。
+2. 新しい GeckoView が求める Kotlin バージョンや `compileSdk` に変更があれば `gradle/libs.versions.toml` / `app/build.gradle.kts` を追従する。
+3. `./gradlew verify` を通す（整形・Android lint・JVM/Node 単体テスト・debug ビルド）。
+4. **ログインを消さない自動検証**: 普段使う端末には端末テストを実行せず、PC の Android エミュレーター（未ログイン隔離環境）で次を実行して、起動・一覧 → 視聴 → 戻る・ヘッダー維持・共有・バックグラウンド再生/PiP が壊れていないことを確かめる。
 
    ```sh
-   scripts/release.sh /path/to/notes.md
+   ANDROID_SERIAL=emulator-5554 ./gradlew -Pabi=x86_64 :app:connectedDebugAndroidTest
    ```
 
-スクリプトは、タグと `appVersion` の一致と作業ツリーに変更が無いことを確かめ、`verify` とreleaseビルドを実行します。
-その後、次の3つを付けてGitHub Releaseを作ります。
+5. `main` へ統合して `bump-tag patch`（`gradle.properties` 更新 + `vX.Y.Z` タグ push）を実行し、Release APK CI の成功と GitHub Release 公開を確認する。
 
-- `subfeed-browser-vX.Y.Z.apk`
-- `SHA256SUMS`
-- `release-info.json`
+### 3. Y700 とスマホへの配布・実機確認
 
-同じ署名で更新を続けるには、同じマシンの同じdebug鍵でビルドしてください。
+- **配布方法（決定）**: Y700・スマホともに、アプリ内設定画面（アイコン長押し →「一覧のURL」）の **「新バージョンの確認」** による GitHub Releases 自己更新を主経路とする。同一の専用リリース鍵で署名されており、上書きインストール時にログインと設定がそのまま維持される。PC 接続時のみ補助手段として `adb -s <SERIAL> install -r subfeed-browser-vX.Y.Z.apk` を使う。
+- **実機でのログイン維持確認**: 更新後にアプリを起動し、未読一覧を消費しないよう**視聴履歴**から動画を開いて、再生・戻る・ログイン状態の維持を確認する（アプリをアンインストールしない）。
