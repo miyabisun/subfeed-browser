@@ -109,28 +109,39 @@ function lookAtPageSoon() {
 // YouTube greets a visitor who is not signed in with a dialog that invites to its app, over the
 // video the user just opened. youtube.css removes the invitation; invitation.js decides whether
 // what is left is closed for the user.
-const DIALOGS = "#dialog-container";
-const CLOSES = /^\s*(閉じる|close)\s*$/i;
+const DIALOGS =
+  "#dialog-container, tp-yt-paper-dialog, yt-dialog-view-model, ytm-dialog";
 function lookAtInvitation() {
-  const dialog = document.querySelector(DIALOGS);
-  if (!dialog) return;
-  const controls = [...dialog.querySelectorAll("a, button")];
-  // The veil behind a dialog is a way to close it too, but not one that shows.
-  const shown = controls.filter(
-    (control) =>
-      control.getClientRects().length > 0 && !control.closest("ytw-scrim")
-  );
-  const closes = shown.filter((control) =>
-    CLOSES.test(control.getAttribute("aria-label") ?? "")
-  );
-  const close = closesInvitation({
-    invites: controls.some((control) =>
-      /^(intent|vnd\.youtube):/.test(control.getAttribute("href") ?? "")
-    ),
-    closes: closes.length,
-    others: shown.length - closes.length,
-  });
-  if (close) closes[0].click();
+  for (const dialog of document.querySelectorAll(DIALOGS)) {
+    const controls = [...dialog.querySelectorAll("a, button")];
+    if (controls.length === 0) continue;
+    // The veil behind a dialog is a way to close it too, but not one that shows.
+    const shown = controls.filter(
+      (control) =>
+        control.getClientRects().length > 0 && !control.closest("ytw-scrim")
+    );
+    const closes = shown.filter(
+      (control) =>
+        isCloseLabel(control.getAttribute("aria-label")) ||
+        isCloseLabel(control.textContent)
+    );
+    const close = closesInvitation({
+      invites: controls.some((control) =>
+        isAppInviteControl({
+          href: control.getAttribute("href"),
+          openApp:
+            control.hasAttribute("data-open-app") ||
+            control.closest("[data-open-app]") !== null,
+        })
+      ),
+      closes: closes.length,
+      others: shown.length - closes.length,
+    });
+    if (close) {
+      closes[0].click();
+      return;
+    }
+  }
 }
 
 // On a wide screen YouTube keeps a column free beside a video, for the recommendations this app
