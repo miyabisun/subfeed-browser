@@ -1,7 +1,7 @@
 [versions]
 agp = "9.5.1"
 # GeckoView is the browser engine. This is the only place its version is written.
-geckoview = "160.0.20261104181552"
+geckoview = "161.0.20261130185826"
 androidx-swiperefreshlayout = "1.2.0"
 androidx-test-core = "1.7.0"
 androidx-test-junit = "1.3.0"
