@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 import importlib.util
+import io
+import json
 import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_PATH = pathlib.Path(__file__).with_name("check-geckoview.py")
 
@@ -18,6 +22,13 @@ agp = "9.5.1"
 # GeckoView is the browser engine. This is the only place its version is written.
 geckoview = "160.0.20261104181552"
 kotlin = "2.4.21"
+"""
+
+SAMPLE_GRADLE_PROPERTIES = """org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+org.gradle.workers.max=4
+android.useAndroidX=true
+# The app's version. A release rewrites only this line.
+appVersion=0.1.17
 """
 
 SAMPLE_XML = """<?xml version='1.0' encoding='utf-8'?>
@@ -60,34 +71,90 @@ class CheckGeckoViewTest(unittest.TestCase):
         self.assertIn('agp = "9.5.1"', updated)
         self.assertIn('kotlin = "2.4.21"', updated)
 
-    def test_detects_existing_task_for_target_version(self):
+    def test_parses_bumps_and_rewrites_app_version(self):
         mod = load_module()
-        hits = [
-            {
-                "id": "abc",
-                "title": "subfeed-browser: GeckoView を 161.0.20261130185826 へ更新する",
-                "status": "ready",
-            }
-        ]
-        self.assertTrue(mod.has_existing_update_task(hits, "161.0.20261130185826"))
-        self.assertFalse(mod.has_existing_update_task(hits, "162.0.20261228000000"))
-        self.assertFalse(mod.has_existing_update_task([], "161.0.20261130185826"))
+        self.assertEqual(mod.parse_app_version(SAMPLE_GRADLE_PROPERTIES), "0.1.17")
+        self.assertEqual(mod.bump_patch_version("0.1.17"), "0.1.18")
+        self.assertEqual(mod.bump_patch_version("1.2.9"), "1.2.10")
+        with self.assertRaises(ValueError):
+            mod.bump_patch_version("0.1")
+        with self.assertRaises(ValueError):
+            mod.bump_patch_version("0.1.17-rc.1")
 
-    def test_parses_mcp_sse_and_json_responses(self):
-        mod = load_module()
-        sse = 'data: \nid: 0\n\ndata: {"jsonrpc":"2.0","id":2,"result":{"ok":true}}\n\n'
-        self.assertEqual(mod.parse_mcp_response(sse), {"jsonrpc": "2.0", "id": 2, "result": {"ok": True}})
-        plain = '{"jsonrpc":"2.0","id":2,"result":{"ok":true}}'
-        self.assertEqual(mod.parse_mcp_response(plain), {"jsonrpc": "2.0", "id": 2, "result": {"ok": True}})
+        updated = mod.rewrite_app_version(SAMPLE_GRADLE_PROPERTIES, "0.1.18")
+        self.assertIn("appVersion=0.1.18\n", updated)
+        self.assertIn("org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n", updated)
+        self.assertIn("# The app's version. A release rewrites only this line.\n", updated)
 
-    def test_builds_task_body_with_verification_and_release_steps(self):
+    def test_cli_apply_with_bump_patch_updates_both_files_when_newer(self):
         mod = load_module()
-        body = mod.build_update_task_body("160.0.20261104181552", "161.0.20261130185826")
-        self.assertIn("160.0.20261104181552", body)
-        self.assertIn("161.0.20261130185826", body)
-        self.assertIn("./gradlew verify", body)
-        self.assertIn("connectedDebugAndroidTest", body)
-        self.assertIn("bump-tag patch", body)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            toml_path = root / "libs.versions.toml"
+            props_path = root / "gradle.properties"
+            toml_path.write_text(SAMPLE_TOML, encoding="utf-8")
+            props_path.write_text(SAMPLE_GRADLE_PROPERTIES, encoding="utf-8")
+
+            stdout = io.StringIO()
+            with mock.patch.object(mod, "fetch_url", return_value=SAMPLE_XML), mock.patch("sys.stdout", stdout):
+                code = mod.main(
+                    [
+                        "--toml",
+                        str(toml_path),
+                        "--gradle-properties",
+                        str(props_path),
+                        "--apply",
+                        "--bump-patch",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(
+                payload,
+                {
+                    "current": "160.0.20261104181552",
+                    "latest": "161.0.20261130185826",
+                    "newer": True,
+                    "action": "applied",
+                    "current_app_version": "0.1.17",
+                    "next_app_version": "0.1.18",
+                    "next_tag": "v0.1.18",
+                },
+            )
+            self.assertIn('geckoview = "161.0.20261130185826"', toml_path.read_text(encoding="utf-8"))
+            self.assertIn("appVersion=0.1.18", props_path.read_text(encoding="utf-8"))
+
+    def test_cli_up_to_date_leaves_files_untouched(self):
+        mod = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            toml_path = root / "libs.versions.toml"
+            props_path = root / "gradle.properties"
+            current_toml = SAMPLE_TOML.replace("160.0.20261104181552", "161.0.20261130185826")
+            toml_path.write_text(current_toml, encoding="utf-8")
+            props_path.write_text(SAMPLE_GRADLE_PROPERTIES, encoding="utf-8")
+
+            stdout = io.StringIO()
+            with mock.patch.object(mod, "fetch_url", return_value=SAMPLE_XML), mock.patch("sys.stdout", stdout):
+                code = mod.main(
+                    [
+                        "--toml",
+                        str(toml_path),
+                        "--gradle-properties",
+                        str(props_path),
+                        "--apply",
+                        "--bump-patch",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["newer"], False)
+            self.assertEqual(payload["action"], "up-to-date")
+            self.assertNotIn("next_app_version", payload)
+            self.assertEqual(toml_path.read_text(encoding="utf-8"), current_toml)
+            self.assertEqual(props_path.read_text(encoding="utf-8"), SAMPLE_GRADLE_PROPERTIES)
 
 
 if __name__ == "__main__":

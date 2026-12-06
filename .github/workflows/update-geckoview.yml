@@ -1,0 +1,136 @@
+name: Update GeckoView
+
+# Monthly automated GeckoView engine update.
+# Runs on the 15th of each month (03:00 UTC / 12:00 JST) and can also be triggered manually.
+# Builds and verifies the signed release APK before pushing main, tagging, and publishing a GitHub Release.
+on:
+  schedule:
+    - cron: '0 3 15 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Verify APK build without pushing to main or publishing a release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-geckoview
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check Mozilla Maven and apply update
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=$(python3 scripts/check-geckoview.py --apply --bump-patch --json)
+          echo "$result"
+          python3 - "$result" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          data = json.loads(sys.argv[1])
+          print(f"newer={'true' if data.get('newer') else 'false'}")
+          print(f"current={data.get('current', '')}")
+          print(f"latest={data.get('latest', '')}")
+          print(f"next_app_version={data.get('next_app_version', '')}")
+          print(f"next_tag={data.get('next_tag', '')}")
+          PY
+
+      - name: Check tag availability or summarize no-op
+        shell: bash
+        env:
+          NEWER: ${{ steps.check.outputs.newer }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          NEXT_TAG: ${{ steps.check.outputs.next_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$NEWER" != "true" ]; then
+            echo "GeckoView is already up to date (\`${CURRENT}\`)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/${NEXT_TAG}" >/dev/null 2>&1; then
+            echo "Release tag ${NEXT_TAG} already exists on origin" >&2
+            exit 1
+          fi
+
+      - name: Build and verify signed release APK
+        if: steps.check.outputs.newer == 'true'
+        uses: ./.github/actions/build-release-apk
+        with:
+          tag: ${{ steps.check.outputs.next_tag }}
+          keystore-base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          keystore-password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          key-alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          key-password: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Summarize dry run
+        if: steps.check.outputs.newer == 'true' && inputs.dry_run == true
+        shell: bash
+        env:
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          NEXT_TAG: ${{ steps.check.outputs.next_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Dry run succeeded: signed APK built and verified for \`${NEXT_TAG}\`."
+            echo ""
+            echo "- GeckoView: \`${CURRENT}\` → \`${LATEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit, tag, and push main
+        if: steps.check.outputs.newer == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          LATEST: ${{ steps.check.outputs.latest }}
+          NEXT_TAG: ${{ steps.check.outputs.next_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add gradle/libs.versions.toml
+          git commit -m "chore: update GeckoView to ${LATEST}"
+
+          git add gradle.properties
+          git commit -m "release: ${NEXT_TAG}"
+
+          git tag "${NEXT_TAG}"
+          git push origin HEAD:main
+          git push origin "${NEXT_TAG}"
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.newer == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          NEXT_TAG: ${{ steps.check.outputs.next_tag }}
+        run: |
+          set -euo pipefail
+          apk="dist/subfeed-browser-${NEXT_TAG}.apk"
+          sums="dist/SHA256SUMS"
+          release_url=$(gh release create "$NEXT_TAG" "$apk" "$sums" \
+            --verify-tag \
+            --title "$NEXT_TAG" \
+            --notes "GeckoView を \`${CURRENT}\` から \`${LATEST}\` へ更新しました。" \
+            --generate-notes)
+          {
+            echo "Published ${release_url}"
+            echo ""
+            echo "- GeckoView: \`${CURRENT}\` → \`${LATEST}\`"
+            echo "- Release tag: \`${NEXT_TAG}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
