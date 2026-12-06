@@ -32,6 +32,50 @@ ytm-item-section-renderer[section-identifier="related-items"] {
   display: none !important;
 }
 
+/* Hide dislike buttons from the normal video and comment views to prevent mis-taps.
+   Dislike remains available in the long-press context menu. */
+ytm-slim-video-action-bar-renderer dislike-button-view-model,
+ytm-slim-video-action-bar-renderer
+  segmented-like-dislike-button-view-model
+  dislike-button-view-model,
+.YtmCommentRendererDetails > .YtmCommentRendererIcons:nth-of-type(2) {
+  display: none !important;
+}
+ytm-slim-video-action-bar-renderer
+  segmented-like-dislike-button-view-model
+  like-button-view-model
+  button {
+  border-radius: 9999px !important;
+}
+
+/* Prevent text selection callouts during long press on video and comment controls. */
+.YtmCommentRendererContent,
+.YtmCommentRendererMenu,
+ytm-slim-video-action-bar-renderer like-button-view-model button,
+ytm-slim-video-action-bar-renderer .slim-action-more-button button,
+#subfeed-stage [data-stage="like"] {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Give the comment like icon a comfortable direct-tap target and spacing without dislike. */
+.YtmCommentRendererDetails > .YtmCommentRendererIcons:first-of-type {
+  width: auto;
+  min-width: 44px;
+  min-height: 40px;
+  margin-right: 12px;
+  justify-content: flex-start;
+  border-radius: 20px;
+}
+
+/* Keep YouTube's comment menu visually hidden while a 1-tap comment like triggers it. */
+html[data-subfeed-silent-menu] bottom-sheet-container,
+html[data-subfeed-silent-menu] #menu {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 /* Signed in, the recommendations come with a bar of chips. For it YouTube slides what is above
    them up by the bar's height once they are scrolled under the player. Removed, they measure as
    scrolled past whenever the page changes size (the device turns, a keyboard opens), and the
@@ -214,6 +258,115 @@ html[data-stage="ends"] #subfeed-stage > div {
   flex-direction: row;
 }
 
+/* Long-press video context menu sheet. Lives beside <body> so inert panels never block it. */
+#subfeed-action-sheet {
+  --subfeed-sheet-bg: #fffdf8;
+  --subfeed-sheet-fg: #3a2f28;
+  --subfeed-sheet-border: #e3d9c9;
+  --subfeed-sheet-active: rgb(58 47 40 / 0.08);
+  --subfeed-sheet-accent: #9a231b;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  font-family: system-ui, -apple-system, Roboto, sans-serif;
+}
+#subfeed-action-sheet[data-theme="dark"] {
+  --subfeed-sheet-bg: #232323;
+  --subfeed-sheet-fg: #e6e6e6;
+  --subfeed-sheet-border: #333333;
+  --subfeed-sheet-active: rgb(255 255 255 / 0.1);
+  --subfeed-sheet-accent: #ea4335;
+}
+#subfeed-action-sheet .subfeed-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: rgb(0 0 0 / 0.5);
+}
+#subfeed-action-sheet .subfeed-sheet-panel {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: min(100%, 480px);
+  margin: 0;
+  padding: 8px 0 calc(8px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--subfeed-sheet-border);
+  border-radius: 12px 12px 0 0;
+  background: var(--subfeed-sheet-bg);
+  color: var(--subfeed-sheet-fg);
+  outline: none;
+}
+#subfeed-action-sheet .subfeed-sheet-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 20px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+#subfeed-action-sheet .subfeed-sheet-item:active {
+  background: var(--subfeed-sheet-active);
+}
+#subfeed-action-sheet .subfeed-sheet-item:focus-visible {
+  outline: 2px solid var(--subfeed-sheet-accent);
+  outline-offset: -2px;
+}
+#subfeed-action-sheet .subfeed-sheet-item::before,
+.subfeed-injected-dislike::before {
+  content: "";
+  flex: none;
+  width: 24px;
+  height: 24px;
+  background: currentColor;
+  mask: var(--subfeed-icon) center / contain no-repeat;
+}
+#subfeed-action-sheet [data-action="like"] {
+  --subfeed-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M7 10.5v9.5H4.5a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1zM7 10.5l4-7.5a2.2 2.2 0 0 1 2.2 2.2V9h5.3a2 2 0 0 1 2 2.4l-1.3 7A2 2 0 0 1 17.2 20H7'/%3E%3C/svg%3E");
+}
+#subfeed-action-sheet [data-action="like"][aria-pressed="true"] {
+  --subfeed-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M7 10.5v9.5H4.5a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1zM7 10.5l4-7.5a2.2 2.2 0 0 1 2.2 2.2V9h5.3a2 2 0 0 1 2 2.4l-1.3 7A2 2 0 0 1 17.2 20H7'/%3E%3C/svg%3E");
+}
+#subfeed-action-sheet [data-action="dislike"],
+.subfeed-injected-dislike {
+  --subfeed-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M17 13.5V4h2.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1zM17 13.5l-4 7.5a2.2 2.2 0 0 1-2.2-2.2V15H5.5a2 2 0 0 1-2-2.4l1.3-7A2 2 0 0 1 6.8 4H17'/%3E%3C/svg%3E");
+}
+#subfeed-action-sheet [data-action="dislike"][aria-pressed="true"],
+.subfeed-injected-dislike[aria-pressed="true"] {
+  --subfeed-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M17 13.5V4h2.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1zM17 13.5l-4 7.5a2.2 2.2 0 0 1-2.2-2.2V15H5.5a2 2 0 0 1-2-2.4l1.3-7A2 2 0 0 1 6.8 4H17'/%3E%3C/svg%3E");
+}
+#subfeed-action-sheet [data-action="more"] {
+  --subfeed-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Ccircle cx='5' cy='12' r='2'/%3E%3Ccircle cx='12' cy='12' r='2'/%3E%3Ccircle cx='19' cy='12' r='2'/%3E%3C/svg%3E");
+}
+.subfeed-injected-dislike {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
 /* Picture-in-Picture window: keep only the video player visible and full-bleed. */
 @media (max-width: 340px) and (max-height: 300px) {
   html,
@@ -226,7 +379,8 @@ html[data-stage="ends"] #subfeed-stage > div {
   ytm-mobile-topbar-renderer,
   .page-container,
   ytm-engagement-panel,
-  #subfeed-stage {
+  #subfeed-stage,
+  #subfeed-action-sheet {
     visibility: hidden !important;
   }
   #player-container-id {

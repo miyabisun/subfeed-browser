@@ -30,6 +30,7 @@
         "stage.js",
         "invitation.js",
         "handle.js",
+        "actions.js",
         "youtube.js"
       ]
     }
