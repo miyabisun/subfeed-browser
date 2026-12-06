@@ -72,13 +72,13 @@ internal object AppUpdater {
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
-                if (loc.isNullOrBlank()) throw IOException("Redirect without Location (HTTP $code)")
+                if (loc.isNullOrBlank()) throw IOException("リダイレクト先が指定されていません (HTTP $code)")
                 current = URI(current).resolve(loc).toString()
             } else {
                 return conn
             }
         }
-        throw IOException("Too many redirects")
+        throw IOException("リダイレクト回数が上限を超えました")
     }
 
     private fun fetchLatestRelease(): ReleaseInfo? {
@@ -86,7 +86,7 @@ internal object AppUpdater {
         try {
             val code = conn.responseCode
             if (code == 404) return null
-            if (code !in 200..299) throw IOException("GitHub API HTTP $code")
+            if (code !in 200..299) throw IOException("GitHub API エラー (HTTP $code)")
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             return AppUpdaterLogic.parseLatestRelease(body)
         } finally {
@@ -164,7 +164,7 @@ internal object AppUpdater {
                     val expectedSha = release.checksumUrl?.let { fetchChecksum(it, release.apkName) }
                     val actualSha = downloadApkWithSha256(release.apkUrl, apkFile)
                     if (expectedSha != null && !expectedSha.equals(actualSha, ignoreCase = true)) {
-                        throw IOException("SHA-256 検証に失敗しました")
+                        throw IOException("SHA-256 の検証に失敗しました")
                     }
                     main.post {
                         if (progress.isShowing) {
@@ -196,10 +196,10 @@ internal object AppUpdater {
         val conn = openFollowingRedirects(url)
         try {
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("SHA256SUMS HTTP $code")
+            if (code !in 200..299) throw IOException("SHA256SUMS 取得エラー (HTTP $code)")
             val text = conn.inputStream.bufferedReader().use { it.readText() }
             return AppUpdaterLogic.parseChecksumFor(text, apkName)
-                ?: throw IOException("SHA256SUMS に対象 APK ($apkName) の記録がありません")
+                ?: throw IOException("SHA256SUMS に対象 APK ($apkName) が見つかりません")
         } finally {
             conn.disconnect()
         }
@@ -227,7 +227,7 @@ internal object AppUpdater {
                 }
             }
             if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) throw IOException("一時 APK の配置に失敗しました")
+            if (!tmp.renameTo(dest)) throw IOException("APK ファイルの保存に失敗しました")
         } catch (t: Throwable) {
             tmp.delete()
             throw t
