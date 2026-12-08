@@ -318,20 +318,20 @@ window.addEventListener(
 // stage.js decides when, and where the video goes; youtube.css lays the page out from what is
 // noted on <html> here. The icons in the bands stand in for the page that is out of sight: the
 // way back, YouTube's own like button and YouTube's own comments.
-const VIDEO_LIKE_PRIMARY =
-  "ytm-slim-video-action-bar-renderer like-button-view-model button";
-const VIDEO_DISLIKE_PRIMARY =
-  "ytm-slim-video-action-bar-renderer dislike-button-view-model button";
-const VIDEO_OVERFLOW =
-  "ytm-slim-video-action-bar-renderer .slim-action-more-button button, ytm-slim-video-action-bar-renderer ytm-menu button";
+const VIDEO_ACTION_BAR =
+  "ytm-slim-video-action-bar-renderer, yt-compactify-video-action-bar-view-model";
+const VIDEO_LIKE_PRIMARY = `:is(${VIDEO_ACTION_BAR}) like-button-view-model button`;
+const VIDEO_DISLIKE_PRIMARY = `:is(${VIDEO_ACTION_BAR}) dislike-button-view-model button`;
+const VIDEO_OVERFLOW = `:is(${VIDEO_ACTION_BAR}) :is(.slim-action-more-button button, ytm-menu button, yt-overflow-menu-button-view-model button)`;
 function findVideoLikeButton() {
   const direct = document.querySelector(VIDEO_LIKE_PRIMARY);
   if (direct) return direct;
   for (const button of document.querySelectorAll(
-    "ytm-slim-video-action-bar-renderer button[aria-pressed]"
+    `:is(${VIDEO_ACTION_BAR}) button[aria-pressed]`
   )) {
     if (button.closest("dislike-button-view-model")) continue;
-    if (isDislikeLabel(button.getAttribute("aria-label") || button.textContent))
+    if (button.closest(VIDEO_OVERFLOW)) continue;
+    if (!isLikeLabel(button.getAttribute("aria-label") || button.textContent))
       continue;
     return button;
   }
@@ -341,7 +341,7 @@ function findVideoDislikeButton() {
   const direct = document.querySelector(VIDEO_DISLIKE_PRIMARY);
   if (direct) return direct;
   for (const button of document.querySelectorAll(
-    "ytm-slim-video-action-bar-renderer button"
+    `:is(${VIDEO_ACTION_BAR}) button`
   )) {
     if (isDislikeLabel(button.getAttribute("aria-label") || button.textContent))
       return button;
@@ -530,8 +530,13 @@ for (const type of [
 // m.youtube.com's video action bar, stage like icon, and comment renderers.
 const COMMENT_LIKE_ICON =
   ".YtmCommentRendererDetails > .YtmCommentRendererIcons:first-of-type";
-const COMMENT_MENU_TRIGGER =
-  "button.YtmCommentRendererContent, button.YtmCommentRendererMenu, button.YtmCommentRendererMoreOption";
+const COMMENT_REPLY_ICON =
+  ".YtmCommentRendererDetails > .YtmCommentRendererIcons:nth-of-type(3)";
+const COMMENT_MENU_BUTTON =
+  ".YtmCommentRendererMenu, .YtmCommentRendererMoreOption";
+const COMMENT_MENU_BUTTON_QUERY =
+  "button.YtmCommentRendererMenu, button.YtmCommentRendererMoreOption, .YtmCommentRendererMenu button, .YtmCommentRendererMoreOption button";
+const COMMENT_MENU_TRIGGER = "button.YtmCommentRendererContent";
 const MENU_ITEM_SELECTOR =
   "ytm-toggle-menu-service-item-renderer, ytm-menu-service-item-renderer, ytm-menu-navigation-item-renderer, yt-list-item-view-model, [role=menuitem]";
 
@@ -555,7 +560,11 @@ function isSuppressedClick(rawTarget) {
   }
   const el = asElement(rawTarget);
   if (!el) return false;
-  if (el.closest("#subfeed-action-sheet, bottom-sheet-container, #menu")) {
+  if (
+    el.closest(
+      "#subfeed-action-sheet, bottom-sheet-container, #menu, ytm-dialog, yt-dialog-view-model, tp-yt-paper-dialog, #dialog-container"
+    )
+  ) {
     suppressClick = null;
     return false;
   }
@@ -593,11 +602,11 @@ function asElement(node) {
 function isVideoLikeElement(el) {
   if (el.closest(`${VIDEO_LIKE_PRIMARY}, #subfeed-stage [data-stage=like]`))
     return true;
-  const btn = el.closest(
-    "ytm-slim-video-action-bar-renderer button[aria-pressed]"
-  );
+  if (document.querySelector(VIDEO_LIKE_PRIMARY)) return false;
+  const btn = el.closest(`:is(${VIDEO_ACTION_BAR}) button[aria-pressed]`);
   if (!btn || btn.closest("dislike-button-view-model")) return false;
-  return !isDislikeLabel(btn.getAttribute("aria-label") || btn.textContent);
+  if (btn.closest(VIDEO_OVERFLOW)) return false;
+  return isLikeLabel(btn.getAttribute("aria-label") || btn.textContent);
 }
 
 function describePressTarget(rawTarget) {
@@ -611,6 +620,9 @@ function describePressTarget(rawTarget) {
   const isCommentExpand =
     inComment && Boolean(el.closest(".YtmCommentRendererExpand"));
   const isCommentLike = inComment && Boolean(el.closest(COMMENT_LIKE_ICON));
+  const isCommentMenuButton =
+    inComment &&
+    Boolean(el.closest(COMMENT_MENU_BUTTON) || el.closest(COMMENT_REPLY_ICON));
   const isCommentMenu = inComment && Boolean(el.closest(COMMENT_MENU_TRIGGER));
   const videoLike = !inComment && isVideoLikeElement(el);
   const videoOverflowBtn = !inComment ? el.closest(VIDEO_OVERFLOW) : null;
@@ -619,6 +631,7 @@ function describePressTarget(rawTarget) {
     isCommentLink,
     isCommentExpand,
     isCommentLike,
+    isCommentMenuButton,
     isCommentMenu,
     isVideoLike: videoLike,
     isVideoOverflow: Boolean(videoOverflowBtn),
@@ -712,12 +725,16 @@ function triggerCommentLike(comment) {
   let finished = false;
   let observer = null;
   let timeout = 0;
+  let closeRaf = 0;
+  let closeTimer = 0;
 
   const stop = () => {
     if (finished) return;
     finished = true;
     observer?.disconnect();
     clearTimeout(timeout);
+    cancelAnimationFrame(closeRaf);
+    clearTimeout(closeTimer);
     silentMenuCleanup = null;
   };
   silentMenuCleanup = stop;
@@ -734,16 +751,20 @@ function triggerCommentLike(comment) {
     const items = collectMenuItems(container);
     if (items.length === 0) return;
     const index = findCommentLikeMenuIndex(items);
-    stop();
+    observer?.disconnect();
+    clearTimeout(timeout);
     if (index >= 0) {
       items[index].clickTarget.click();
-      requestAnimationFrame(() => {
-        setTimeout(() => {
+      closeRaf = requestAnimationFrame(() => {
+        closeTimer = setTimeout(() => {
+          if (finished) return;
+          stop();
           closeYouTubeMenu(container);
           document.documentElement?.removeAttribute("data-subfeed-silent-menu");
         }, 50);
       });
     } else {
+      stop();
       document.documentElement?.removeAttribute("data-subfeed-silent-menu");
     }
   };
@@ -767,8 +788,9 @@ function triggerCommentLike(comment) {
 }
 
 function openCommentContextMenu(comment) {
+  clearSilentMenu();
   const trigger =
-    comment?.querySelector("button.YtmCommentRendererMenu") ??
+    comment?.querySelector(COMMENT_MENU_BUTTON_QUERY) ??
     comment?.querySelector("button.YtmCommentRendererContent");
   allowAndClick(trigger);
 }
@@ -851,8 +873,7 @@ function clearOverflowInject() {
   }
 }
 
-function openVideoOverflowMenu(button) {
-  if (!button) return;
+function watchVideoOverflowSheet() {
   clearOverflowInject();
 
   let done = false;
@@ -872,13 +893,13 @@ function openVideoOverflowMenu(button) {
     const container = openYouTubeMenuContainer();
     if (!container) return;
     const items = collectMenuItems(container);
-    if (items.length === 0) return;
+    if (!items.some((i) => i.text || i.ariaLabel)) return;
     stop();
     const dislikeBtn = findVideoDislikeButton();
     if (
       !needsDislikeInSheet({
         hasDislikeButton: Boolean(dislikeBtn),
-        existingLabels: items.map((i) => i.text || i.ariaLabel),
+        existingLabels: items.flatMap((i) => [i.text, i.ariaLabel]),
       })
     ) {
       return;
@@ -886,9 +907,8 @@ function openVideoOverflowMenu(button) {
     if (container.querySelector(".subfeed-injected-dislike")) return;
     const list =
       container.querySelector("yt-list-view-model, .menu-content") ??
-      items[0].clickTarget.closest(
-        "yt-list-item-view-model, ytm-menu-item, [role=menuitem]"
-      )?.parentElement;
+      items[0].clickTarget.closest(`${MENU_ITEM_SELECTOR}, ytm-menu-item`)
+        ?.parentElement;
     if (!list) return;
     const disliked = dislikeBtn.getAttribute("aria-pressed") === "true";
     const entry = document.createElement("button");
@@ -915,6 +935,12 @@ function openVideoOverflowMenu(button) {
     });
   }
   timeout = setTimeout(stop, 1000);
+  return tryInjectDislike;
+}
+
+function openVideoOverflowMenu(button) {
+  if (!button) return;
+  const tryInjectDislike = watchVideoOverflowSheet();
   allowAndClick(button);
   tryInjectDislike();
 }
@@ -1055,6 +1081,10 @@ window.addEventListener(
     } else if (outcome === "suppress") {
       event.preventDefault();
       event.stopImmediatePropagation();
+    } else if (outcome === "watch-video-overflow") {
+      watchVideoOverflowSheet();
+    } else if (info.kind === "comment-menu-button") {
+      clearSilentMenu();
     }
   },
   { capture: true }

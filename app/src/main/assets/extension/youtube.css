@@ -33,15 +33,24 @@ ytm-item-section-renderer[section-identifier="related-items"] {
 }
 
 /* Hide dislike buttons from the normal video and comment views to prevent mis-taps.
-   Dislike remains available in the long-press context menu. */
+   Dislike remains available in the context and overflow menus. */
 ytm-slim-video-action-bar-renderer dislike-button-view-model,
 ytm-slim-video-action-bar-renderer
   segmented-like-dislike-button-view-model
+  dislike-button-view-model,
+yt-compactify-video-action-bar-view-model
+  .ytCompactifyVideoActionBarViewModelActionButtons:not(
+    .ytCompactifyVideoActionBarViewModelUnmeasured
+  )
   dislike-button-view-model,
 .YtmCommentRendererDetails > .YtmCommentRendererIcons:nth-of-type(2) {
   display: none !important;
 }
 ytm-slim-video-action-bar-renderer
+  segmented-like-dislike-button-view-model
+  like-button-view-model
+  button,
+yt-compactify-video-action-bar-view-model
   segmented-like-dislike-button-view-model
   like-button-view-model
   button {
@@ -51,8 +60,14 @@ ytm-slim-video-action-bar-renderer
 /* Prevent text selection callouts during long press on video and comment controls. */
 .YtmCommentRendererContent,
 .YtmCommentRendererMenu,
+.YtmCommentRendererMoreOption,
 ytm-slim-video-action-bar-renderer like-button-view-model button,
 ytm-slim-video-action-bar-renderer .slim-action-more-button button,
+ytm-slim-video-action-bar-renderer ytm-menu button,
+yt-compactify-video-action-bar-view-model like-button-view-model button,
+yt-compactify-video-action-bar-view-model
+  yt-overflow-menu-button-view-model
+  button,
 #subfeed-stage [data-stage="like"] {
   -webkit-user-select: none;
   user-select: none;
@@ -365,6 +380,11 @@ html[data-stage="ends"] #subfeed-stage > div {
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
+}
+/* Expand YouTube's inline max-height when a dislike entry is added to its overflow sheet. */
+bottom-sheet-container:has(.subfeed-injected-dislike)
+  .ytSpecBottomSheetLayoutContentWrapper {
+  max-height: 80vh !important;
 }
 
 /* Picture-in-Picture window: keep only the video player visible and full-bleed. */

@@ -74,12 +74,13 @@ test("recognizes dislike and remove-dislike labels in Japanese and English", () 
   }
 });
 
-test("classifies comment and video press targets with links and expand preserved", () => {
+test("classifies comment and video press targets with links, expand, and menu buttons preserved", () => {
   const base = {
     inComment: false,
     isCommentLink: false,
     isCommentExpand: false,
     isCommentLike: false,
+    isCommentMenuButton: false,
     isCommentMenu: false,
     isVideoLike: false,
     isVideoOverflow: false,
@@ -105,6 +106,41 @@ test("classifies comment and video press targets with links and expand preserved
       isCommentMenu: true,
     }),
     "comment-like"
+  );
+  assert.equal(
+    classifyPressTarget({
+      ...base,
+      inComment: true,
+      isCommentLink: true,
+      isCommentMenuButton: true,
+    }),
+    "passthrough"
+  );
+  assert.equal(
+    classifyPressTarget({
+      ...base,
+      inComment: true,
+      isCommentMenuButton: true,
+      isCommentMenu: true,
+    }),
+    "comment-menu-button"
+  );
+  assert.equal(
+    classifyPressTarget({
+      ...base,
+      inComment: true,
+      isCommentMenuButton: true,
+      isCommentMenu: false,
+    }),
+    "comment-menu-button"
+  );
+  assert.equal(
+    classifyPressTarget({
+      ...base,
+      inComment: false,
+      isCommentMenuButton: true,
+    }),
+    "none"
   );
   assert.equal(
     classifyPressTarget({ ...base, inComment: true, isCommentMenu: true }),
@@ -169,7 +205,27 @@ test("decides tap vs long-press outcomes for video and comment controls", () => 
     "open-comment-menu"
   );
 
-  // Comment body/menu: tap is suppressed, long-press opens context menu.
+  // Comment explicit menu/reply buttons: tap opens menu normally, long-press also opens menu.
+  assert.equal(
+    pressOutcome({
+      targetKind: "comment-menu-button",
+      longPressed: false,
+      moved: false,
+      cancelled: false,
+    }),
+    "passthrough"
+  );
+  assert.equal(
+    pressOutcome({
+      targetKind: "comment-menu-button",
+      longPressed: true,
+      moved: false,
+      cancelled: false,
+    }),
+    "open-comment-menu"
+  );
+
+  // Comment body: tap is suppressed, long-press opens context menu.
   assert.equal(
     pressOutcome({
       targetKind: "comment-menu",
@@ -209,7 +265,7 @@ test("decides tap vs long-press outcomes for video and comment controls", () => 
     "open-video-menu"
   );
 
-  // Video overflow button: tap is suppressed, long-press opens overflow menu.
+  // Video overflow button: tap passes through while ensuring dislike in sheet, long-press opens it too.
   assert.equal(
     pressOutcome({
       targetKind: "video-overflow",
@@ -217,7 +273,7 @@ test("decides tap vs long-press outcomes for video and comment controls", () => 
       moved: false,
       cancelled: false,
     }),
-    "suppress"
+    "watch-video-overflow"
   );
   assert.equal(
     pressOutcome({
@@ -243,6 +299,24 @@ test("decides tap vs long-press outcomes for video and comment controls", () => 
     pressOutcome({
       targetKind: "comment-menu",
       longPressed: true,
+      moved: false,
+      cancelled: true,
+    }),
+    "ignore"
+  );
+  assert.equal(
+    pressOutcome({
+      targetKind: "comment-menu-button",
+      longPressed: false,
+      moved: true,
+      cancelled: false,
+    }),
+    "ignore"
+  );
+  assert.equal(
+    pressOutcome({
+      targetKind: "video-overflow",
+      longPressed: false,
       moved: false,
       cancelled: true,
     }),

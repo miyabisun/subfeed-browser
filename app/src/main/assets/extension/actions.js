@@ -1,7 +1,8 @@
 // Video and comment action controls on m.youtube.com:
-// - Normal tap toggles like directly (without opening a context menu).
-// - Dislike is hidden from the normal view and kept inside the context menu.
-// - Context menus open on long press instead of a normal tap.
+// - Normal tap on like toggles like directly (without opening a context menu).
+// - Dislike is hidden from the normal view and kept inside the context/overflow menu.
+// - Explicit menu/reply/overflow buttons open their menu on normal tap (and long press);
+//   comment body taps are suppressed and open the comment menu on long press.
 // What is decided here touches nothing; youtube.js reads the page and handles events.
 
 const LONG_PRESS_MS = 450;
@@ -32,6 +33,7 @@ function classifyPressTarget({
   isCommentLink,
   isCommentExpand,
   isCommentLike,
+  isCommentMenuButton,
   isCommentMenu,
   isVideoLike,
   isVideoOverflow,
@@ -39,6 +41,7 @@ function classifyPressTarget({
   if (inComment) {
     if (isCommentLink || isCommentExpand) return "passthrough";
     if (isCommentLike) return "comment-like";
+    if (isCommentMenuButton) return "comment-menu-button";
     if (isCommentMenu) return "comment-menu";
   }
   if (isVideoLike) return "video-like";
@@ -62,11 +65,16 @@ function movedTooFar({ startX, startY, x, y }) {
  * - "open-comment-menu": open YouTube's comment context menu.
  * - "open-video-menu": open the video context menu (like / dislike / more).
  * - "open-video-overflow": open YouTube's video overflow menu (with dislike ensured).
+ * - "watch-video-overflow": let YouTube open its video overflow menu and ensure dislike is inserted.
  */
 function pressOutcome({ targetKind, longPressed, moved, cancelled }) {
   if (cancelled || moved) return "ignore";
   if (longPressed) {
-    if (targetKind === "comment-like" || targetKind === "comment-menu") {
+    if (
+      targetKind === "comment-like" ||
+      targetKind === "comment-menu-button" ||
+      targetKind === "comment-menu"
+    ) {
       return "open-comment-menu";
     }
     if (targetKind === "video-like") return "open-video-menu";
@@ -74,9 +82,8 @@ function pressOutcome({ targetKind, longPressed, moved, cancelled }) {
     return "ignore";
   }
   if (targetKind === "comment-like") return "comment-like";
-  if (targetKind === "comment-menu" || targetKind === "video-overflow") {
-    return "suppress";
-  }
+  if (targetKind === "comment-menu") return "suppress";
+  if (targetKind === "video-overflow") return "watch-video-overflow";
   return "passthrough";
 }
 
