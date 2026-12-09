@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Rational
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -57,6 +58,20 @@ class MainActivity :
     private var askedForUrl = false
     private var focused: Screen? = null
     private var systemBars = WindowInsets.CONSUMED
+    private var surfaceBackground = 0
+    private var lastImmersive: Boolean? = null
+    private var lastPipParams: PipParamsState? = null
+    private var lastPadding: PaddingState? = null
+    private var lastFailure: Failure? = null
+    private var lastFailureScreen: Screen? = null
+    private val pipToggleIntent: PendingIntent by lazy {
+        PendingIntent.getService(
+            this,
+            10,
+            Intent(this, MediaPlaybackService::class.java).setAction(MediaPlaybackService.ACTION_TOGGLE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -75,16 +90,44 @@ class MainActivity :
         failureHost = findViewById(R.id.failure_host)
         failureHint = findViewById(R.id.failure_hint)
         changeUrl = findViewById(R.id.change_url)
-        val background = getColor(R.color.background)
-        feedView.coverUntilFirstPaint(background)
-        videoView.coverUntilFirstPaint(background)
-        popupView.coverUntilFirstPaint(background)
+        surfaceBackground = getColor(R.color.background)
+        feedView.coverUntilFirstPaint(surfaceBackground)
+        videoView.coverUntilFirstPaint(surfaceBackground)
+        popupView.coverUntilFirstPaint(surfaceBackground)
         // The list's header shows above a video, so both pages are on the screen at once:
         // YouTube's surface goes over the list's.
-        for (n in 0 until videoView.childCount) (videoView.getChildAt(n) as? SurfaceView)?.setZOrderMediaOverlay(true)
+        for (n in 0 until videoView.childCount) {
+            val surface = videoView.getChildAt(n) as? SurfaceView ?: continue
+            surface.setZOrderMediaOverlay(true)
+            // GeckoView's own SurfaceHolder callback deactivates the session on surfaceDestroyed;
+            // re-assert background playback right afterward when audio is playing.
+            surface.holder.addCallback(
+                object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                    override fun surfaceChanged(
+                        holder: SurfaceHolder,
+                        format: Int,
+                        width: Int,
+                        height: Int,
+                    ) = Unit
+
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        browser.reassertBackgroundMedia()
+                    }
+                },
+            )
+        }
+        // Unused GeckoViews keep their child SurfaceViews GONE so SurfaceFlinger allocates no BLAST layer.
+        videoView.setSurfaceVisibility(View.GONE)
+        popupView.setSurfaceVisibility(View.GONE)
         // The room for the two pages changes with the keyboard and when the device turns.
         feedView.addOnLayoutChangeListener { view, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top != oldBottom - oldTop) view.post(::render)
+        }
+        // Keep PiP sourceRectHint synced after video layout changes (visibility, header margin, rotation).
+        videoView.addOnLayoutChangeListener { view, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (l != oldL || t != oldT || r != oldR || b != oldB) view.post(::updatePipParams)
         }
         pull.setColorSchemeColors(getColor(R.color.accent))
         pull.setProgressBackgroundColorSchemeColor(getColor(R.color.surface))
@@ -119,6 +162,7 @@ class MainActivity :
                 startActivity(Intent(this, SettingsActivity::class.java))
             }
         }
+        lastImmersive = null
         browser.window = this
         browser.foreground()
         render()
@@ -134,6 +178,8 @@ class MainActivity :
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // Android's PiP exit transition may restore system bars; force insets sync on next render.
+        lastImmersive = null
         render()
     }
 
@@ -146,6 +192,11 @@ class MainActivity :
 
     override fun onStop() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
+        // Release sessions on stop so backgrounded or recreating Activities never keep GeckoDisplays
+        // attached or poison sessions during configuration-change relaunches.
+        feedView.releaseSession()?.let(browser::sessionDetached)
+        videoView.releaseSession()?.let(browser::sessionDetached)
+        popupView.releaseSession()?.let(browser::sessionDetached)
         browser.window = null
         super.onStop()
     }
@@ -154,9 +205,9 @@ class MainActivity :
         // The sessions stay with the browser; a rebuilt Activity picks them up again.
         // A page whose question goes down with the Activity hears that nothing was answered.
         asking?.dismiss()
-        feedView.releaseSession()
-        videoView.releaseSession()
-        popupView.releaseSession()
+        feedView.releaseSession()?.let(browser::sessionDetached)
+        videoView.releaseSession()?.let(browser::sessionDetached)
+        popupView.releaseSession()?.let(browser::sessionDetached)
         super.onDestroy()
     }
 
@@ -169,16 +220,23 @@ class MainActivity :
         val immersive = pip || browser.immersive
         // The top of the list that stays in view above YouTube: its header, if it marks one,
         // and what the header has opened under itself.
-        val kept = if (video && !pip) keptAbove(browser.keep, browser.keepOver, feedView.height, immersive) else 0
-        show(feedView, browser.feed.session, !pip && !popup && (!video || kept > 0))
-        show(videoView, browser.video?.session, video)
-        show(popupView, browser.popup?.session, popup)
-        pull.visibility = videoView.visibility
+        val availableHeight =
+            (root.height - root.paddingTop - root.paddingBottom).takeIf { it > 0 } ?: feedView.height
+        val kept = if (video && !pip) keptAbove(browser.keep, browser.keepOver, availableHeight, immersive) else 0
+        val showFeed = !pip && !popup && (!video || kept > 0)
+        show(feedView, browser.feed.session, showFeed, goneWhenHidden = false)
+        show(videoView, browser.video?.session, video, goneWhenHidden = true)
+        show(popupView, browser.popup?.session, popup, goneWhenHidden = true)
+        // Reconcile session activity AFTER show() so any releaseSession() deactivation is
+        // immediately overridden for sessions that must stay active (feedGrace, popup, media).
+        browser.updateVisibility(feedVisible = showFeed, pip = pip)
+        if (pull.visibility != videoView.visibility) pull.visibility = videoView.visibility
         for (view in listOf(pull, progress, failure)) lower(view, kept)
         // The indicator turns until the page is read again; the layout takes no pull meanwhile.
         val pulls = !pip && (browser.pulls || page.reloading)
         if (pull.isEnabled != pulls) pull.isEnabled = pulls
-        pull.isRefreshing = !pip && page.reloading
+        val refreshing = !pip && page.reloading
+        if (pull.isRefreshing != refreshing) pull.isRefreshing = refreshing
         if (focused != page.screen) {
             // The keyboard types into the page in front, though the list may still show above it.
             focused = page.screen
@@ -189,19 +247,26 @@ class MainActivity :
             }.requestFocus()
         }
         val failed = if (pip) null else page.failure
-        failure.visibility = if (failed == null) View.GONE else View.VISIBLE
-        if (failed != null) {
+        val failureVisibility = if (failed == null) View.GONE else View.VISIBLE
+        if (failure.visibility != failureVisibility) failure.visibility = failureVisibility
+        if (failed != null && (failed != lastFailure || page.screen != lastFailureScreen)) {
             failureReason.setText(failed.reason.text)
             failureHost.text = WebAddress.parse(failed.url)?.host
             failureHint.visibility = if (failed.reason.pointsAtConnection) View.VISIBLE else View.GONE
             changeUrl.visibility = if (page.screen == Screen.FEED) View.VISIBLE else View.GONE
         }
-        progress.progress = page.progress
-        progress.visibility = if (!pip && failed == null && page.progress < 100) View.VISIBLE else View.GONE
-        window.insetsController?.let { bars ->
-            bars.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            val all = WindowInsets.Type.systemBars()
-            if (immersive) bars.hide(all) else bars.show(all)
+        lastFailure = failed
+        lastFailureScreen = if (failed != null) page.screen else null
+        if (progress.progress != page.progress) progress.progress = page.progress
+        val progressVisibility = if (!pip && failed == null && page.progress < 100) View.VISIBLE else View.GONE
+        if (progress.visibility != progressVisibility) progress.visibility = progressVisibility
+        if (lastImmersive != immersive) {
+            window.insetsController?.let { bars ->
+                lastImmersive = immersive
+                bars.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                val all = WindowInsets.Type.systemBars()
+                if (immersive) bars.hide(all) else bars.show(all)
+            }
         }
         updatePipParams()
         pad()
@@ -215,33 +280,52 @@ class MainActivity :
             hasFailure = browser.frontPage.failure != null,
         )
 
-    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
+    private fun buildPipParams(
+        autoEnter: Boolean,
+        sourceRect: Rect = currentVideoRect(),
+    ): PictureInPictureParams {
         val (w, h) = pipAspectRatio(browser.mediaWidth, browser.mediaHeight)
         val iconRes = if (browser.mediaPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play
         val label = getString(if (browser.mediaPlaying) R.string.media_pause else R.string.media_play)
-        val toggleIntent =
-            PendingIntent.getService(
-                this,
-                10,
-                Intent(this, MediaPlaybackService::class.java).setAction(MediaPlaybackService.ACTION_TOGGLE),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        val action = RemoteAction(Icon.createWithResource(this, iconRes), label, label, toggleIntent)
-        val sourceRect = Rect()
+        val action = RemoteAction(Icon.createWithResource(this, iconRes), label, label, pipToggleIntent)
         val builder =
             PictureInPictureParams
                 .Builder()
                 .setAspectRatio(Rational(w, h))
                 .setActions(listOf(action))
                 .setAutoEnterEnabled(autoEnter)
-        if (videoView.getGlobalVisibleRect(sourceRect) && !sourceRect.isEmpty) {
+        if (!sourceRect.isEmpty) {
             builder.setSourceRectHint(sourceRect)
         }
         return builder.build()
     }
 
+    private fun currentVideoRect(): Rect {
+        val rect = Rect()
+        if (videoView.visibility == View.VISIBLE && videoView.getGlobalVisibleRect(rect)) {
+            return rect
+        }
+        return Rect()
+    }
+
     private fun updatePipParams() {
-        runCatching { setPictureInPictureParams(buildPipParams(autoEnter = canAutoEnterPip())) }
+        val autoEnter = canAutoEnterPip()
+        val (w, h) = pipAspectRatio(browser.mediaWidth, browser.mediaHeight)
+        val rect = currentVideoRect()
+        val next =
+            PipParamsState(
+                autoEnter = autoEnter,
+                playing = browser.mediaPlaying,
+                width = w,
+                height = h,
+                left = rect.left,
+                top = rect.top,
+                right = rect.right,
+                bottom = rect.bottom,
+            )
+        if (next == lastPipParams) return
+        lastPipParams = next
+        runCatching { setPictureInPictureParams(buildPipParams(autoEnter = autoEnter, sourceRect = rect)) }
     }
 
     override fun openInBrowser(url: String) {
@@ -359,12 +443,29 @@ class MainActivity :
         view: GeckoView,
         session: GeckoSession?,
         inFront: Boolean,
+        goneWhenHidden: Boolean,
     ) {
-        if (view.session !== session) {
-            view.releaseSession()
-            if (session != null) view.setSession(session)
+        if (inFront && session != null) {
+            view.setSurfaceVisibility(View.VISIBLE)
+            if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
+            if (view.session !== session) {
+                view.releaseSession()?.let(browser::sessionDetached)
+                view.coverUntilFirstPaint(surfaceBackground)
+                view.setSession(session)
+            }
+        } else {
+            view.releaseSession()?.let(browser::sessionDetached)
+            view.setSurfaceVisibility(View.GONE)
+            val hidden = if (goneWhenHidden) View.GONE else View.INVISIBLE
+            if (view.visibility != hidden) view.visibility = hidden
         }
-        view.visibility = if (inFront) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun GeckoView.setSurfaceVisibility(visibility: Int) {
+        for (n in 0 until childCount) {
+            val surface = getChildAt(n) as? SurfaceView ?: continue
+            if (surface.visibility != visibility) surface.visibility = visibility
+        }
     }
 
     /** Put what belongs to the page in front below the part of the list that stays in view. */
@@ -384,13 +485,17 @@ class MainActivity :
      */
     private fun pad() {
         val keyboard = WindowInsets.Type.ime()
-        val types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or keyboard
-        val inset = systemBars.getInsets(types)
-        if (isInPictureInPictureMode || browser.immersive) {
-            root.setPadding(0, 0, 0, if (isInPictureInPictureMode) 0 else systemBars.getInsets(keyboard).bottom)
-        } else {
-            root.setPadding(inset.left, inset.top, inset.right, inset.bottom)
-        }
+        val next =
+            if (isInPictureInPictureMode || browser.immersive) {
+                PaddingState(0, 0, 0, if (isInPictureInPictureMode) 0 else systemBars.getInsets(keyboard).bottom)
+            } else {
+                val types = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or keyboard
+                val inset = systemBars.getInsets(types)
+                PaddingState(inset.left, inset.top, inset.right, inset.bottom)
+            }
+        if (next == lastPadding) return
+        lastPadding = next
+        root.setPadding(next.left, next.top, next.right, next.bottom)
     }
 
     /** Tells the browser the network the app's pages load over, first right after it is registered. */

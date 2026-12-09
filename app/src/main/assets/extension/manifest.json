@@ -17,7 +17,7 @@
         "*://*.google.com/*",
         "*://*.google.co.jp/*"
       ],
-      "js": ["feed.js"],
+      "js": ["dom_watch.js", "feed.js"],
       "run_at": "document_start"
     },
     {
@@ -31,6 +31,7 @@
         "invitation.js",
         "handle.js",
         "actions.js",
+        "dom_watch.js",
         "youtube.js"
       ]
     }

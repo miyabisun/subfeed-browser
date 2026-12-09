@@ -15,6 +15,12 @@ yt-list-item-view-model:has(a[href^="vnd.youtube:"]) {
   display: none !important;
 }
 
+/* YouTube's decorative ambient glow canvas copies and blurs every video frame on the GPU. */
+#cinematics,
+ytm-cinematic-container-renderer {
+  display: none !important;
+}
+
 /* The tabs along the bottom (Home, Shorts, Subscriptions, You). */
 ytm-pivot-bar-renderer {
   display: none !important;
@@ -385,7 +391,7 @@ html[data-stage="ends"] #subfeed-stage > div {
   cursor: pointer;
 }
 /* Expand YouTube's inline max-height when a dislike entry is added to its overflow sheet. */
-bottom-sheet-container:has(.subfeed-injected-dislike)
+bottom-sheet-container[data-subfeed-has-dislike]
   .ytSpecBottomSheetLayoutContentWrapper {
   max-height: 80vh !important;
 }

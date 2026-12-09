@@ -2,6 +2,8 @@ package dev.miyabisun.subfeedbrowser
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -47,6 +49,10 @@ class Page(
 
     /** The page asked for the whole screen for its video: a phone on its side. */
     var stage = false
+
+    /** Last applied GeckoSession active/priority flags to avoid redundant engine IPC. */
+    var lastActive: Boolean? = null
+    var lastPriority: Int? = null
 }
 
 /**
@@ -107,6 +113,8 @@ class Browser private constructor(
                 .Builder()
                 .consoleOutput(BuildConfig.DEBUG)
                 .remoteDebuggingEnabled(BuildConfig.DEBUG)
+                .glMsaaLevel(0)
+                .extensionsProcessEnabled(false)
                 .build(),
         )
 
@@ -242,6 +250,23 @@ class Browser private constructor(
     var window: Window? = null
         set(value) {
             field = value
+            if (value == null) {
+                // Stopping the Activity destroys SurfaceViews, which causes GeckoView to call
+                // setActive(false) internally; clear cached flags so activate() re-asserts them.
+                feed.lastActive = null
+                video?.lastActive = null
+                popup?.lastActive = null
+            }
+            activate()
+        }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var feedVisible = true
+    private var inPip = false
+    private var feedGrace = false
+    private val endFeedGrace =
+        Runnable {
+            feedGrace = false
             activate()
         }
 
@@ -362,9 +387,44 @@ class Browser private constructor(
         window?.render()
     }
 
+    /**
+     * Updates whether the feed surface is currently shown and whether the Activity is in PiP,
+     * then reconciles session active/priority flags (re-asserting any session just detached).
+     */
+    fun updateVisibility(
+        feedVisible: Boolean,
+        pip: Boolean,
+    ) {
+        this.feedVisible = feedVisible
+        this.inPip = pip
+        if (feedVisible && feedGrace) {
+            mainHandler.removeCallbacks(endFeedGrace)
+            feedGrace = false
+        }
+        activate()
+    }
+
+    /**
+     * Notes that a GeckoView released `session`, which causes GeckoView to call `setActive(false)`
+     * internally; clears the cached active flag so `activate()` re-asserts it when needed.
+     */
+    fun sessionDetached(session: GeckoSession) {
+        for (page in listOfNotNull(feed, video, popup)) {
+            if (page.session === session) page.lastActive = null
+        }
+    }
+
+    /** Re-asserts video session activity after its SurfaceView is destroyed during playback. */
+    fun reassertBackgroundMedia() {
+        if (!mediaPlaying) return
+        video?.lastActive = null
+        activate()
+    }
+
     private fun reload(page: Page) {
         val failed = page.failure ?: return
         page.failure = null
+        activate()
         // Past the engine's caches: it remembers for a while that a name did not resolve.
         page.session.load(GeckoSession.Loader().uri(failed.url).flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE))
     }
@@ -408,6 +468,11 @@ class Browser private constructor(
         extension?.let { page.session.webExtensionController.setMessageDelegate(it, videoMessages, NATIVE_APP) }
         video = page
         front = Screen.VIDEO
+        // Keep the feed briefly active after opening a video so its watched-status request finishes
+        // even if the header is hidden immediately (stage, fullscreen, or kept == 0).
+        mainHandler.removeCallbacks(endFeedGrace)
+        feedGrace = true
+        mainHandler.postDelayed(endFeedGrace, FEED_GRACE_MS)
         activate()
         page.session.loadUri(url)
         window?.render()
@@ -430,6 +495,8 @@ class Browser private constructor(
     }
 
     private fun closeVideo() {
+        mainHandler.removeCallbacks(endFeedGrace)
+        feedGrace = false
         resetMedia()
         video?.session?.close()
         video = null
@@ -453,16 +520,41 @@ class Browser private constructor(
     }
 
     /**
-     * Pages run while the Activity is visible and rest, with their media paused, while it is not.
-     * The list keeps running behind a video: a resting page's scripts stop, and the list may
-     * still be recording that the video was opened. A playing video also stays active while the
-     * Activity is stopped so background playback continues when the screen turns off.
+     * Activates only the sessions needed for the current UI state and assigns high priority to the
+     * foreground screen. Skips redundant calls to avoid Gecko IPC overhead.
      */
     private fun activate() {
-        val visible = window != null
-        feed.session.setActive(visible)
-        video?.session?.setActive(visible || shouldKeepMediaActive(Screen.VIDEO, mediaPlaying))
-        popup?.session?.setActive(visible)
+        val state =
+            sessionActivity(
+                windowVisible = window != null,
+                pip = inPip,
+                screen = frontPage.screen,
+                hasVideo = video != null,
+                hasPopup = popup != null,
+                feedVisible = feedVisible,
+                feedGrace = feedGrace,
+                videoFailed = video?.failure != null,
+                mediaPlaying = mediaPlaying,
+            )
+        applySessionState(feed, state.feedActive, state.priority == Screen.FEED)
+        video?.let { applySessionState(it, state.videoActive, state.priority == Screen.VIDEO) }
+        popup?.let { applySessionState(it, state.popupActive, state.priority == Screen.POPUP) }
+    }
+
+    private fun applySessionState(
+        page: Page,
+        active: Boolean,
+        highPriority: Boolean,
+    ) {
+        if (page.lastActive != active) {
+            page.lastActive = active
+            page.session.setActive(active)
+        }
+        val priority = if (highPriority) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+        if (page.lastPriority != priority) {
+            page.lastPriority = priority
+            page.session.setPriorityHint(priority)
+        }
     }
 
     /** `attach` is false for a window the engine itself opens, which must reach it unopened. */
@@ -550,6 +642,7 @@ class Browser private constructor(
                         page.turnedAway = false
                     } else if (uri != null) {
                         page.failure = Failure(uri, loadFailure(error.code))
+                        activate()
                     }
                     window?.render()
                     return null
@@ -563,11 +656,14 @@ class Browser private constructor(
                 ) {
                     // What the list kept in view belongs to the page that is going away, and so
                     // does the whole screen a video asked for.
+                    var keptCleared = false
                     if (clearsKeptOnPageStart(screen, url)) {
+                        keptCleared = keep != 0 || keepOver != 0
                         keep = 0
                         keepOver = 0
                     }
                     page.stage = false
+                    if (keptCleared) window?.render()
                 }
 
                 override fun onPageStop(
@@ -575,17 +671,19 @@ class Browser private constructor(
                     success: Boolean,
                 ) {
                     // A load that ends early never reports the last of its progress.
+                    val changed = page.progress != 100 || page.reloading
                     page.progress = 100
                     page.reloading = false
-                    window?.render()
+                    if (changed && page === frontPage) window?.render()
                 }
 
                 override fun onProgressChange(
                     session: GeckoSession,
                     progress: Int,
                 ) {
+                    if (page.progress == progress) return
                     page.progress = progress
-                    window?.render()
+                    if (page === frontPage) window?.render()
                 }
             }
         session.contentDelegate =
@@ -616,6 +714,8 @@ class Browser private constructor(
                     page.fullScreen = false
                     page.reloading = false
                     page.stage = false
+                    page.lastActive = null
+                    page.lastPriority = null
                     session.open(runtime)
                     page.url?.let(session::loadUri)
                     activate()
@@ -662,6 +762,7 @@ class Browser private constructor(
                         meta: MediaSession.Metadata,
                     ) {
                         if (video !== page) return
+                        if (mediaTitle == meta.title && mediaArtist == meta.artist) return
                         mediaTitle = meta.title
                         mediaArtist = meta.artist
                         syncPlaybackService()
@@ -739,12 +840,18 @@ class Browser private constructor(
                     window?.checkForUpdate()
                     return null
                 }
-                openVideoUrl(type, message.opt("url"))?.let(::openVideo)
-                keepBottom(type, message.opt("bottom"))?.let {
-                    keep = it
-                    keepOver = keepBottom(type, message.opt("over")) ?: 0
+                openVideoUrl(type, message.opt("url"))?.let {
+                    openVideo(it)
+                    return null
                 }
-                window?.render()
+                keepBottom(type, message.opt("bottom"))?.let { nextKeep ->
+                    val nextKeepOver = keepBottom(type, message.opt("over")) ?: 0
+                    if (keep != nextKeep || keepOver != nextKeepOver) {
+                        keep = nextKeep
+                        keepOver = nextKeepOver
+                        window?.render()
+                    }
+                }
                 return null
             }
         }
@@ -763,9 +870,13 @@ class Browser private constructor(
                     return null
                 }
                 val type = message.opt("type")
-                stageRequest(type, message.opt("on"))?.let { page.stage = it }
                 if (asksToGoBack(type) && frontPage === page) return null.also { back() }
-                window?.render()
+                stageRequest(type, message.opt("on"))?.let { on ->
+                    if (page.stage != on) {
+                        page.stage = on
+                        window?.render()
+                    }
+                }
                 return null
             }
         }
@@ -773,6 +884,7 @@ class Browser private constructor(
     companion object {
         private const val EXTENSION = "resource://android/assets/extension/"
         private const val NATIVE_APP = "browser"
+        private const val FEED_GRACE_MS = 3_000L
 
         private var instance: Browser? = null
 

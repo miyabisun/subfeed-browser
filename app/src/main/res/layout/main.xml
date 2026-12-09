@@ -9,20 +9,20 @@
         android:id="@+id/pull"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:visibility="invisible">
+        android:visibility="gone">
 
         <org.mozilla.geckoview.GeckoView
             android:id="@+id/video"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:visibility="invisible" />
+            android:visibility="gone" />
     </dev.miyabisun.subfeedbrowser.PullLayout>
 
     <org.mozilla.geckoview.GeckoView
         android:id="@+id/popup"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:visibility="invisible" />
+        android:visibility="gone" />
 
     <ProgressBar
         android:id="@+id/progress"

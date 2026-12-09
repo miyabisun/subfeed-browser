@@ -82,17 +82,71 @@ function measureSoon() {
   setTimeout(measure, 50);
 }
 
-new MutationObserver(measureSoon).observe(document, {
+function touchesWatched(node) {
+  if (!(node instanceof Node)) return false;
+  for (const part of watched) {
+    if (part === node || part.contains(node) || node.contains(part)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function listTouchesKeep(nodes) {
+  for (const node of nodes) {
+    if (node.nodeType !== Node.ELEMENT_NODE) continue;
+    if (node.matches(KEEP) || node.querySelector(KEEP)) return true;
+  }
+  return false;
+}
+
+function listHasElement(nodes) {
+  for (const node of nodes) {
+    if (node.nodeType === Node.ELEMENT_NODE) return true;
+  }
+  return false;
+}
+
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    const addsOrRemovesElement =
+      change.type === "childList" &&
+      (listHasElement(change.addedNodes) ||
+        listHasElement(change.removedNodes));
+    const addsOrRemovesKeep =
+      addsOrRemovesElement &&
+      (listTouchesKeep(change.addedNodes) ||
+        listTouchesKeep(change.removedNodes));
+    if (
+      isKeepMutationRelevant({
+        type: change.type,
+        attributeName: change.attributeName,
+        touchesWatched:
+          touchesWatched(change.target) ||
+          (watched.size > 0 && change.target === document.body),
+        addsOrRemovesKeep,
+        addsOrRemovesElement,
+      })
+    ) {
+      measureSoon();
+      return;
+    }
+  }
+}).observe(document, {
   subtree: true,
   childList: true,
   attributes: true,
   attributeFilter: ["data-video-host-keep", "class", "style", "hidden"],
 });
+function measureOnScroll() {
+  if (watched.size === 0) return;
+  measureSoon();
+}
 window.addEventListener("resize", measureSoon);
-window.addEventListener("scroll", measureSoon, {
+window.addEventListener("scroll", measureOnScroll, {
   capture: true,
   passive: true,
 });
 window.visualViewport?.addEventListener("resize", measureSoon);
-window.visualViewport?.addEventListener("scroll", measureSoon);
+window.visualViewport?.addEventListener("scroll", measureOnScroll);
 measureSoon();

@@ -21,6 +21,17 @@ if (/^\/(watch|shorts\/)/.test(location.pathname)) {
 // label. Mark it, so youtube.css removes it with the other invitations to the app.
 const OPEN_APP = /^\s*(アプリを開く|アプリで開く|Open app|Open in app)\s*$/i;
 const CONTROLS = "a, button, input, select, [role=menuitem]";
+const PLAYER_NOISE = "#movie_player, .html5-video-player";
+const PLAYER_CHROME_NOISE =
+  ".ytp-time-display, .ytp-progress-bar-container, .caption-window, .ytp-caption-segment";
+const SKIP_SCAN_TAGS = new Set([
+  "script",
+  "style",
+  "svg",
+  "path",
+  "video",
+  "canvas",
+]);
 const marked = new Set();
 function controls(element) {
   return (
@@ -28,27 +39,25 @@ function controls(element) {
     (element.matches(CONTROLS) ? 1 : 0)
   );
 }
-function markOpenApp(root) {
-  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let text = root.nodeType === Node.TEXT_NODE ? root : texts.nextNode();
-  for (; text; text = texts.nextNode()) {
-    if (!OPEN_APP.test(text.data)) continue;
-    // The whole entry: the largest element that says nothing else and holds nothing else to
-    // press. A bar of buttons that are only icons says nothing else either.
-    let entry = text.parentElement;
-    if (!entry) continue;
-    const own = controls(entry);
-    for (
-      let around = entry.parentElement;
-      around &&
-      OPEN_APP.test(around.textContent) &&
-      controls(around) <= Math.max(own, 1);
-      around = around.parentElement
-    )
-      entry = around;
+function markOpenAppText(text) {
+  if (!OPEN_APP.test(text.data)) return;
+  // The whole entry: the largest element that says nothing else and holds nothing else to
+  // press. A bar of buttons that are only icons says nothing else either.
+  let entry = text.parentElement;
+  if (!entry) return;
+  const own = controls(entry);
+  for (
+    let around = entry.parentElement;
+    around &&
+    OPEN_APP.test(around.textContent) &&
+    controls(around) <= Math.max(own, 1);
+    around = around.parentElement
+  )
+    entry = around;
+  if (!entry.hasAttribute("data-open-app")) {
     entry.setAttribute("data-open-app", "");
-    marked.add(entry);
   }
+  marked.add(entry);
 }
 
 // YouTube shows a channel's handle as it stands in the channel's address, escapes and all.
@@ -63,36 +72,90 @@ function saidBefore(text) {
     node = node.parentNode;
   return node?.previousSibling?.textContent ?? "";
 }
-function readHandles(root) {
+function readHandleText(text) {
+  if (text.data.length > HANDLE_AT_MOST || !ESCAPE.test(text.data)) return;
+  if (text.parentElement?.isContentEditable) return;
+  const readable = readableHandle(text.data, saidBefore(text));
+  if (readable !== null) text.data = readable;
+}
+function scanSubtree(root) {
+  if (root.nodeType === Node.TEXT_NODE) {
+    markOpenAppText(root);
+    readHandleText(root);
+    return;
+  }
+  if (root.nodeType !== Node.ELEMENT_NODE) return;
+  if (SKIP_SCAN_TAGS.has(root.localName)) return;
   const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let text = root.nodeType === Node.TEXT_NODE ? root : texts.nextNode();
-  for (; text; text = texts.nextNode()) {
-    if (text.data.length > HANDLE_AT_MOST || !ESCAPE.test(text.data)) continue;
-    if (text.parentElement?.isContentEditable) continue;
-    const readable = readableHandle(text.data, saidBefore(text));
-    if (readable !== null) text.data = readable;
+  for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+    const parentTag = text.parentElement?.localName;
+    if (parentTag && SKIP_SCAN_TAGS.has(parentTag)) continue;
+    markOpenAppText(text);
+    readHandleText(text);
   }
 }
 
 new MutationObserver((changes) => {
-  // YouTube fills a page in piece by piece and reuses its elements: what said nothing else a
-  // moment ago may hold more now, to read or to press. Look at each mark again.
-  const before = [...marked];
-  marked.clear();
-  for (const entry of before) entry.removeAttribute("data-open-app");
-  for (const entry of before) if (entry.isConnected) markOpenApp(entry);
+  const dirtyMarked = new Set();
+  for (const entry of marked) {
+    if (!entry.isConnected) marked.delete(entry);
+  }
+  let structural = location.href !== lastVideoPath;
   for (const change of changes) {
+    const targetEl =
+      change.target.nodeType === Node.ELEMENT_NODE
+        ? change.target
+        : change.target.parentElement;
+    if (
+      isPlaybackNoiseTarget({
+        inPlayer: Boolean(targetEl?.closest(PLAYER_NOISE)),
+        inPlayerChrome: Boolean(targetEl?.closest(PLAYER_CHROME_NOISE)),
+        isCharacterData: change.type === "characterData",
+      })
+    ) {
+      continue;
+    }
+    for (const entry of marked) {
+      if (entry.contains(change.target)) dirtyMarked.add(entry);
+    }
     if (change.type === "characterData") {
-      markOpenApp(change.target);
-      readHandles(change.target);
+      markOpenAppText(change.target);
+      readHandleText(change.target);
+      continue;
     }
     for (const node of change.addedNodes) {
-      markOpenApp(node);
-      readHandles(node);
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        structural = true;
+        scanSubtree(node);
+      } else if (node.nodeType === Node.TEXT_NODE) {
+        markOpenAppText(node);
+        readHandleText(node);
+      }
+    }
+    if (!structural) {
+      for (const node of change.removedNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          structural = true;
+          break;
+        }
+      }
     }
   }
-  lookAtCommentsSoon();
-  lookAtPageSoon();
+  // Re-validate only marked elements whose own subtree mutated, without unmarking stable ones.
+  for (const entry of dirtyMarked) {
+    if (!entry.isConnected) {
+      marked.delete(entry);
+      continue;
+    }
+    if (OPEN_APP.test(entry.textContent) && controls(entry) <= 1) continue;
+    entry.removeAttribute("data-open-app");
+    marked.delete(entry);
+    scanSubtree(entry);
+  }
+  if (structural) {
+    lookAtCommentsSoon();
+    lookAtPageSoon();
+  }
 }).observe(document, { subtree: true, childList: true, characterData: true });
 
 // What else follows the page as YouTube builds and changes it, a moment after it changed.
@@ -253,9 +316,28 @@ function lookAtHold() {
 }
 // YouTube holds the page again whenever a panel opens or closes over another. Its own mark of
 // an open panel changes just before it lets go. A like shows in the same way, as an attribute.
-new MutationObserver(() => {
-  lookAtHold();
-  lookAtStage();
+// Coalesce bursts into one frame so repeated attribute changes do not cause repeated reflows.
+let attrRaf = 0;
+let pendingHold = false;
+let pendingStage = false;
+new MutationObserver((changes) => {
+  const attrs = [];
+  for (const change of changes) {
+    if (change.attributeName) attrs.push(change.attributeName);
+  }
+  if (needsHoldCheck(attrs)) pendingHold = true;
+  if (needsStageCheck({ attrs, stageActive: staged.told })) pendingStage = true;
+  if (!pendingHold && !pendingStage) return;
+  if (attrRaf) return;
+  attrRaf = requestAnimationFrame(() => {
+    attrRaf = 0;
+    const runHold = pendingHold;
+    const runStage = pendingStage;
+    pendingHold = false;
+    pendingStage = false;
+    if (runHold) lookAtHold();
+    if (runStage) lookAtStage();
+  });
 }).observe(document, {
   subtree: true,
   attributes: true,
@@ -349,7 +431,7 @@ function findVideoDislikeButton() {
   return null;
 }
 const PANEL_CLOSE = ".engagement-panel-section-list-header button";
-const staged = { told: false, icons: null };
+const staged = { told: false, icons: null, bands: null, places: null };
 function stageIcons() {
   if (staged.icons?.isConnected) return staged.icons;
   const icons = document.createElement("div");
@@ -391,8 +473,10 @@ function lookAtStage() {
     tellApp({ type: "stage", on });
   }
   if (!on) {
-    root.removeAttribute("data-stage");
+    if (root.hasAttribute("data-stage")) root.removeAttribute("data-stage");
     staged.icons?.remove();
+    staged.bands = null;
+    staged.places = null;
     return;
   }
   // The icons' own box carries the strips the device keeps clear for its camera, as padding.
@@ -409,7 +493,10 @@ function lookAtStage() {
       left: parseFloat(strips.paddingLeft) || 0,
     },
   });
-  root.setAttribute("data-stage", layout.bands);
+  if (staged.bands !== layout.bands) {
+    staged.bands = layout.bands;
+    root.setAttribute("data-stage", layout.bands);
+  }
   const places = {
     left: layout.left,
     top: layout.top,
@@ -421,8 +508,10 @@ function lookAtStage() {
     "pair-right": layout.pair.right,
     "pair-bottom": layout.pair.bottom,
   };
-  for (const [name, far] of Object.entries(places))
-    root.style.setProperty(`--stage-${name}`, `${far}px`);
+  for (const [prop, value] of diffStageProps(staged.places, places)) {
+    root.style.setProperty(prop, value);
+  }
+  staged.places = places;
   // An icon shows only for what this video has: a live stream has no comments to open.
   const like = findVideoLikeButton();
   const open = commentsPanel() !== undefined;
@@ -481,15 +570,30 @@ function leadsHome(target) {
   return false;
 }
 // The whole logo is the outermost part of the bar that says so.
+const barColorCache = new WeakMap();
 function lookAtLogo() {
+  const dark = document.documentElement?.hasAttribute("dark") ? "1" : "0";
+  const scheme = window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    ? "1"
+    : "0";
   for (const bar of document.querySelectorAll(TOP_BAR)) {
-    if (!alongTheTop(bar)) continue;
-    for (const part of bar.querySelectorAll("*")) {
-      if (part.closest(`[${BACK}]`) || !saysHome(part)) continue;
-      part.setAttribute(BACK, "");
-      part.setAttribute("role", "button");
-      part.setAttribute("aria-label", "戻る");
+    let backs = bar.querySelectorAll(`[${BACK}]`);
+    let newlyMarked = false;
+    if (backs.length === 0) {
+      if (!alongTheTop(bar)) continue;
+      for (const part of bar.querySelectorAll("*")) {
+        if (part.closest(`[${BACK}]`) || !saysHome(part)) continue;
+        part.setAttribute(BACK, "");
+        part.setAttribute("role", "button");
+        part.setAttribute("aria-label", "戻る");
+        newlyMarked = true;
+      }
+      backs = bar.querySelectorAll(`[${BACK}]`);
+      if (backs.length === 0) continue;
     }
+    const mode = bar.getAttribute("data-mode") ?? "";
+    const key = `${bar.className}|${mode}|${dark}|${scheme}|${location.pathname}`;
+    if (!newlyMarked && barColorCache.get(bar) === key) continue;
     // The arrow takes the colour of the bar's own icons: over a video YouTube darkens the bar,
     // whatever the colours of the page.
     const peer = [...bar.querySelectorAll("button, a")].find(
@@ -497,8 +601,10 @@ function lookAtLogo() {
         !control.closest(`[${BACK}]`) && control.getClientRects().length > 0
     );
     const colour = peer ? getComputedStyle(peer).color : "";
-    for (const back of bar.querySelectorAll(`[${BACK}]`))
+    for (const back of backs) {
       if (back.style.color !== colour) back.style.color = colour;
+    }
+    if (colour) barColorCache.set(bar, key);
   }
 }
 // This script starts before the page's own, so these listeners hear a press first and keep
@@ -662,6 +768,7 @@ function closeYouTubeMenu(container) {
       ? container
       : openYouTubeMenuContainer();
   if (!active) return;
+  active.removeAttribute("data-subfeed-has-dislike");
   const scrim = active.querySelector("ytw-scrim");
   if (scrim) {
     scrim.click();
@@ -886,6 +993,36 @@ function openVideoContextMenu() {
   panel.focus();
 }
 
+let containerDislikeCleanup = null;
+function markContainerHasDislike(container) {
+  if (containerDislikeCleanup) {
+    containerDislikeCleanup();
+    containerDislikeCleanup = null;
+  }
+  container.setAttribute("data-subfeed-has-dislike", "");
+  const cleanup = () => {
+    obs.disconnect();
+    container.removeAttribute("data-subfeed-has-dislike");
+    if (containerDislikeCleanup === cleanup) containerDislikeCleanup = null;
+  };
+  const obs = new MutationObserver(() => {
+    if (
+      !container.isConnected ||
+      container.hidden ||
+      !container.querySelector(".subfeed-injected-dislike")
+    ) {
+      cleanup();
+    }
+  });
+  obs.observe(container, {
+    attributes: true,
+    attributeFilter: ["hidden"],
+    childList: true,
+    subtree: true,
+  });
+  containerDislikeCleanup = cleanup;
+}
+
 function clearOverflowInject() {
   if (overflowInjectCleanup) {
     overflowInjectCleanup();
@@ -922,9 +1059,15 @@ function watchVideoOverflowSheet() {
         existingLabels: items.flatMap((i) => [i.text, i.ariaLabel]),
       })
     ) {
+      if (!container.querySelector(".subfeed-injected-dislike")) {
+        container.removeAttribute("data-subfeed-has-dislike");
+      }
       return;
     }
-    if (container.querySelector(".subfeed-injected-dislike")) return;
+    if (container.querySelector(".subfeed-injected-dislike")) {
+      container.setAttribute("data-subfeed-has-dislike", "");
+      return;
+    }
     const list =
       container.querySelector("yt-list-view-model, .menu-content") ??
       items[0].clickTarget.closest(`${MENU_ITEM_SELECTOR}, ytm-menu-item`)
@@ -943,6 +1086,7 @@ function watchVideoOverflowSheet() {
       findVideoDislikeButton()?.click();
     });
     list.prepend(entry);
+    markContainerHasDislike(container);
   };
 
   observer = new MutationObserver(tryInjectDislike);
