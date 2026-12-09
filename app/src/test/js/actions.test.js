@@ -5,10 +5,12 @@ const {
   LONG_PRESS_MOVE_PX,
   isLikeLabel,
   isDislikeLabel,
+  isReplyLabel,
   classifyPressTarget,
   movedTooFar,
   pressOutcome,
   findCommentLikeMenuIndex,
+  findCommentReplyMenuIndex,
   videoMenuItems,
   needsDislikeInSheet,
 } = require("../../main/assets/extension/actions.js");
@@ -74,12 +76,43 @@ test("recognizes dislike and remove-dislike labels in Japanese and English", () 
   }
 });
 
+test("recognizes reply labels in Japanese and English without matching other actions", () => {
+  for (const label of [
+    "返信",
+    "返信する",
+    "  返信  ",
+    "Reply",
+    "Reply to comment",
+    "Reply to @user",
+  ]) {
+    assert.equal(isReplyLabel(label), true, label);
+  }
+  for (const label of [
+    "",
+    null,
+    undefined,
+    "3 件の返信",
+    "返信を表示",
+    "View replies",
+    "高く評価",
+    "低く評価",
+    "削除",
+    "報告",
+    "キャンセル",
+    "Report",
+    "Delete",
+  ]) {
+    assert.equal(isReplyLabel(label), false, String(label));
+  }
+});
+
 test("classifies comment and video press targets with links, expand, and menu buttons preserved", () => {
   const base = {
     inComment: false,
     isCommentLink: false,
     isCommentExpand: false,
     isCommentLike: false,
+    isCommentReply: false,
     isCommentMenuButton: false,
     isCommentMenu: false,
     isVideoLike: false,
@@ -106,6 +139,23 @@ test("classifies comment and video press targets with links, expand, and menu bu
       isCommentMenu: true,
     }),
     "comment-like"
+  );
+  assert.equal(
+    classifyPressTarget({
+      ...base,
+      inComment: true,
+      isCommentReply: true,
+      isCommentMenu: true,
+    }),
+    "comment-reply"
+  );
+  assert.equal(
+    classifyPressTarget({
+      ...base,
+      inComment: false,
+      isCommentReply: true,
+    }),
+    "none"
   );
   assert.equal(
     classifyPressTarget({
@@ -205,7 +255,36 @@ test("decides tap vs long-press outcomes for video and comment controls", () => 
     "open-comment-menu"
   );
 
-  // Comment explicit menu/reply buttons: tap opens menu normally, long-press also opens menu.
+  // Comment reply icon: tap triggers direct reply composer, long-press opens context menu.
+  assert.equal(
+    pressOutcome({
+      targetKind: "comment-reply",
+      longPressed: false,
+      moved: false,
+      cancelled: false,
+    }),
+    "comment-reply"
+  );
+  assert.equal(
+    pressOutcome({
+      targetKind: "comment-reply",
+      longPressed: true,
+      moved: false,
+      cancelled: false,
+    }),
+    "open-comment-menu"
+  );
+  assert.equal(
+    pressOutcome({
+      targetKind: "comment-reply",
+      longPressed: false,
+      moved: true,
+      cancelled: false,
+    }),
+    "ignore"
+  );
+
+  // Comment explicit menu button: tap opens menu normally, long-press also opens menu.
   assert.equal(
     pressOutcome({
       targetKind: "comment-menu-button",
@@ -371,6 +450,50 @@ test("finds the comment like item in Japanese, English, and toggle-pair fallback
     findCommentLikeMenuIndex([
       { text: "高く評価", isToggle: true, disabled: true },
       { text: "低く評価", isToggle: true },
+    ]),
+    -1
+  );
+});
+
+test("finds the comment reply item in Japanese and English without guessing unsafe actions", () => {
+  assert.equal(
+    findCommentReplyMenuIndex([
+      { text: "返信", isToggle: false },
+      { text: "高評価", isToggle: true },
+      { text: "低評価", isToggle: true },
+      { text: "削除", isToggle: false },
+      { text: "キャンセル", isToggle: false },
+    ]),
+    0
+  );
+  assert.equal(
+    findCommentReplyMenuIndex([
+      { text: "Like", isToggle: true },
+      { text: "Dislike", isToggle: true },
+      { text: "Reply", isToggle: false },
+      { text: "Report", isToggle: false },
+    ]),
+    2
+  );
+  assert.equal(
+    findCommentReplyMenuIndex([
+      { text: "", ariaLabel: "返信する", isToggle: false },
+      { text: "削除", isToggle: false },
+    ]),
+    0
+  );
+  assert.equal(
+    findCommentReplyMenuIndex([
+      { text: "返信", isToggle: false, disabled: true },
+      { text: "報告", isToggle: false },
+    ]),
+    -1
+  );
+  assert.equal(
+    findCommentReplyMenuIndex([
+      { text: "削除", isToggle: false },
+      { text: "報告", isToggle: false },
+      { text: "キャンセル", isToggle: false },
     ]),
     -1
   );

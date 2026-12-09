@@ -1,7 +1,7 @@
 // Video and comment action controls on m.youtube.com:
-// - Normal tap on like toggles like directly (without opening a context menu).
+// - Normal tap on like toggles like directly, and normal tap on reply opens the reply composer.
 // - Dislike is hidden from the normal view and kept inside the context/overflow menu.
-// - Explicit menu/reply/overflow buttons open their menu on normal tap (and long press);
+// - Explicit menu/overflow buttons open their menu on normal tap (and long press);
 //   comment body taps are suppressed and open the comment menu on long press.
 // What is decided here touches nothing; youtube.js reads the page and handles events.
 
@@ -11,6 +11,7 @@ const LONG_PRESS_MOVE_PX = 10;
 const DISLIKE_LABEL = /(低く評価|低評価|\bdislikes?\b)/i;
 const LIKE_LABEL =
   /(高く評価|高評価|\bunlikes?\b|\bremove\s+like\b|\blikes?\b)/i;
+const REPLY_LABEL = /^\s*(返信(する)?|reply(\s+to\b.*)?)\s*$/i;
 
 /** Whether a label describes a dislike (or remove-dislike) action. */
 function isDislikeLabel(label) {
@@ -24,6 +25,11 @@ function isLikeLabel(label) {
   return LIKE_LABEL.test(text);
 }
 
+/** Whether a label describes a reply action. */
+function isReplyLabel(label) {
+  return REPLY_LABEL.test(label ?? "");
+}
+
 /**
  * Classifies what kind of control a press started on.
  * Links and expand buttons inside a comment keep their normal tap behavior.
@@ -33,6 +39,7 @@ function classifyPressTarget({
   isCommentLink,
   isCommentExpand,
   isCommentLike,
+  isCommentReply,
   isCommentMenuButton,
   isCommentMenu,
   isVideoLike,
@@ -41,6 +48,7 @@ function classifyPressTarget({
   if (inComment) {
     if (isCommentLink || isCommentExpand) return "passthrough";
     if (isCommentLike) return "comment-like";
+    if (isCommentReply) return "comment-reply";
     if (isCommentMenuButton) return "comment-menu-button";
     if (isCommentMenu) return "comment-menu";
   }
@@ -62,6 +70,7 @@ function movedTooFar({ startX, startY, x, y }) {
  * - "passthrough": let YouTube handle the tap normally.
  * - "suppress": swallow a normal tap so the context menu does not open.
  * - "comment-like": trigger a direct 1-tap comment like without showing the menu.
+ * - "comment-reply": trigger a direct 1-tap comment reply composer without showing the menu.
  * - "open-comment-menu": open YouTube's comment context menu.
  * - "open-video-menu": open the video context menu (like / dislike / more).
  * - "open-video-overflow": open YouTube's video overflow menu (with dislike ensured).
@@ -72,6 +81,7 @@ function pressOutcome({ targetKind, longPressed, moved, cancelled }) {
   if (longPressed) {
     if (
       targetKind === "comment-like" ||
+      targetKind === "comment-reply" ||
       targetKind === "comment-menu-button" ||
       targetKind === "comment-menu"
     ) {
@@ -82,6 +92,7 @@ function pressOutcome({ targetKind, longPressed, moved, cancelled }) {
     return "ignore";
   }
   if (targetKind === "comment-like") return "comment-like";
+  if (targetKind === "comment-reply") return "comment-reply";
   if (targetKind === "comment-menu") return "suppress";
   if (targetKind === "video-overflow") return "watch-video-overflow";
   return "passthrough";
@@ -110,6 +121,19 @@ function findCommentLikeMenuIndex(items) {
     ) {
       return first.index;
     }
+  }
+  return -1;
+}
+
+/**
+ * Finds the index of the "reply" item in a comment context menu, or -1 if absent.
+ * Never guesses by position so destructive items like delete or report cannot be triggered.
+ */
+function findCommentReplyMenuIndex(items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.disabled) continue;
+    if (isReplyLabel(item.text) || isReplyLabel(item.ariaLabel)) return i;
   }
   return -1;
 }
@@ -153,10 +177,12 @@ if (typeof module === "object") {
     LONG_PRESS_MOVE_PX,
     isLikeLabel,
     isDislikeLabel,
+    isReplyLabel,
     classifyPressTarget,
     movedTooFar,
     pressOutcome,
     findCommentLikeMenuIndex,
+    findCommentReplyMenuIndex,
     videoMenuItems,
     needsDislikeInSheet,
   };

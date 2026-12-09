@@ -620,9 +620,9 @@ function describePressTarget(rawTarget) {
   const isCommentExpand =
     inComment && Boolean(el.closest(".YtmCommentRendererExpand"));
   const isCommentLike = inComment && Boolean(el.closest(COMMENT_LIKE_ICON));
+  const isCommentReply = inComment && Boolean(el.closest(COMMENT_REPLY_ICON));
   const isCommentMenuButton =
-    inComment &&
-    Boolean(el.closest(COMMENT_MENU_BUTTON) || el.closest(COMMENT_REPLY_ICON));
+    inComment && Boolean(el.closest(COMMENT_MENU_BUTTON));
   const isCommentMenu = inComment && Boolean(el.closest(COMMENT_MENU_TRIGGER));
   const videoLike = !inComment && isVideoLikeElement(el);
   const videoOverflowBtn = !inComment ? el.closest(VIDEO_OVERFLOW) : null;
@@ -631,6 +631,7 @@ function describePressTarget(rawTarget) {
     isCommentLink,
     isCommentExpand,
     isCommentLike,
+    isCommentReply,
     isCommentMenuButton,
     isCommentMenu,
     isVideoLike: videoLike,
@@ -714,10 +715,10 @@ function clearSilentMenu() {
   document.documentElement?.removeAttribute("data-subfeed-silent-menu");
 }
 
-function triggerCommentLike(comment) {
+function triggerCommentMenuAction(comment, findIndex, { closeAfter }) {
   const trigger =
     comment?.querySelector("button.YtmCommentRendererContent") ??
-    comment?.querySelector("button.YtmCommentRendererMenu");
+    comment?.querySelector(COMMENT_MENU_BUTTON_QUERY);
   if (!trigger) return;
   clearSilentMenu();
   document.documentElement?.setAttribute("data-subfeed-silent-menu", "");
@@ -739,7 +740,7 @@ function triggerCommentLike(comment) {
   };
   silentMenuCleanup = stop;
 
-  const tryPickLike = () => {
+  const tryPickItem = () => {
     if (finished) return;
     if (hasVisibleDialog()) {
       stop();
@@ -749,27 +750,34 @@ function triggerCommentLike(comment) {
     const container = openYouTubeMenuContainer();
     if (!container) return;
     const items = collectMenuItems(container);
-    if (items.length === 0) return;
-    const index = findCommentLikeMenuIndex(items);
+    if (!items.some((i) => i.text || i.ariaLabel)) return;
+    const index = findIndex(items);
     observer?.disconnect();
     clearTimeout(timeout);
     if (index >= 0) {
       items[index].clickTarget.click();
-      closeRaf = requestAnimationFrame(() => {
-        closeTimer = setTimeout(() => {
-          if (finished) return;
-          stop();
-          closeYouTubeMenu(container);
-          document.documentElement?.removeAttribute("data-subfeed-silent-menu");
-        }, 50);
-      });
+      if (closeAfter) {
+        closeRaf = requestAnimationFrame(() => {
+          closeTimer = setTimeout(() => {
+            if (finished) return;
+            stop();
+            closeYouTubeMenu(container);
+            document.documentElement?.removeAttribute(
+              "data-subfeed-silent-menu"
+            );
+          }, 50);
+        });
+      } else {
+        stop();
+        document.documentElement?.removeAttribute("data-subfeed-silent-menu");
+      }
     } else {
       stop();
       document.documentElement?.removeAttribute("data-subfeed-silent-menu");
     }
   };
 
-  observer = new MutationObserver(tryPickLike);
+  observer = new MutationObserver(tryPickItem);
   if (document.body) {
     observer.observe(document.body, {
       subtree: true,
@@ -784,7 +792,19 @@ function triggerCommentLike(comment) {
   }, 800);
 
   allowAndClick(trigger);
-  tryPickLike();
+  tryPickItem();
+}
+
+function triggerCommentLike(comment) {
+  triggerCommentMenuAction(comment, findCommentLikeMenuIndex, {
+    closeAfter: true,
+  });
+}
+
+function triggerCommentReply(comment) {
+  triggerCommentMenuAction(comment, findCommentReplyMenuIndex, {
+    closeAfter: false,
+  });
 }
 
 function openCommentContextMenu(comment) {
@@ -1078,6 +1098,10 @@ window.addEventListener(
       event.preventDefault();
       event.stopImmediatePropagation();
       triggerCommentLike(info.comment);
+    } else if (outcome === "comment-reply") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      triggerCommentReply(info.comment);
     } else if (outcome === "suppress") {
       event.preventDefault();
       event.stopImmediatePropagation();
