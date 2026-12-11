@@ -459,6 +459,44 @@ class AppTest {
     }
 
     @Test
+    fun releasesIdleBackgroundVideoAndRestoresItOnReturn() {
+        val page = openFeed()
+        feed.keep(56)
+        feed.scrollTo(1500)
+        onMain { browser.idleVideoReleaseDelayMs = 1_500L }
+        try {
+            feed.click("open-12")
+            await("the video loaded") { browser.videoUrl.contains("youtube.com/watch?v=aqz-KE-bpKQ") }
+            val originalUrl = onMain { browser.videoUrl }
+            val originalSession = onMain { browser.video?.session }
+
+            // Stop playback and move the Activity to background; the idle video session releases.
+            onMain { browser.stopMedia() }
+            scenario!!.moveToState(Lifecycle.State.CREATED)
+            await("idle video session released") {
+                browser.video == null && browser.suspendedVideoUrl == originalUrl
+            }
+
+            // Returning to foreground restores a fresh session at the same URL under the feed header.
+            scenario!!.moveToState(Lifecycle.State.RESUMED)
+            await("restored video loaded") {
+                browser.video != null &&
+                    browser.video?.session !== originalSession &&
+                    browser.videoUrl.contains("youtube.com/watch?v=aqz-KE-bpKQ")
+            }
+            await("the restored video below the header") { videoTop() == pixels(56) }
+            assertTrue("both feed header and restored video show", shows(R.id.feed) && shows(R.id.video))
+
+            // Back returns directly to the preserved list position.
+            back()
+            await("the list in front") { browser.front == Screen.FEED }
+            assertEquals("the list was neither reloaded nor moved", page.copy(scrollY = 1500), feed.report())
+        } finally {
+            onMain { browser.idleVideoReleaseDelayMs = IDLE_VIDEO_RELEASE_MS }
+        }
+    }
+
+    @Test
     fun persistsPipPreferenceInSettings() {
         openFeed()
         assertTrue("PiP is enabled by default", settings.pipEnabled)

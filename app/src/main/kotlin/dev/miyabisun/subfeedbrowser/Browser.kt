@@ -1,9 +1,13 @@
 package dev.miyabisun.subfeedbrowser
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -201,6 +205,10 @@ class Browser private constructor(
     var video: Page? = null
         private set
 
+    /** Video address kept across automatic background release so foreground return restores it. */
+    var suspendedVideoUrl: String? = null
+        private set
+
     /**
      * A window the list opened for Google: its sign-in, or its question whether the list may read
      * the user's subscriptions. In front of everything while it is there, and one engine with
@@ -251,16 +259,33 @@ class Browser private constructor(
         set(value) {
             field = value
             if (value == null) {
+                inPip = false
                 // Stopping the Activity destroys SurfaceViews, which causes GeckoView to call
                 // setActive(false) internally; clear cached flags so activate() re-asserts them.
                 feed.lastActive = null
                 video?.lastActive = null
                 popup?.lastActive = null
+            } else {
+                restoreSuspendedVideo()
             }
             activate()
+            syncIdleVideoRelease()
         }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val alarmManager by lazy { appContext.getSystemService(AlarmManager::class.java) }
+    private val idleVideoAlarmIntent: PendingIntent by lazy {
+        PendingIntent.getBroadcast(
+            appContext,
+            IDLE_VIDEO_ALARM_REQUEST_CODE,
+            Intent(appContext, IdleVideoReleaseReceiver::class.java)
+                .setAction(IdleVideoReleaseReceiver.ACTION_RELEASE_IDLE_VIDEO),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+    private var idleVideoDeadlineElapsedMs: Long? = null
+    internal var idleVideoReleaseDelayMs: Long = IDLE_VIDEO_RELEASE_MS
+    private val releaseIdleVideo = Runnable { onIdleVideoReleaseTimeout() }
     private var feedVisible = true
     private var inPip = false
     private var feedGrace = false
@@ -402,6 +427,7 @@ class Browser private constructor(
             feedGrace = false
         }
         activate()
+        syncIdleVideoRelease()
     }
 
     /**
@@ -456,12 +482,15 @@ class Browser private constructor(
         mediaSession?.stop()
         mediaPlaying = false
         activate()
+        syncIdleVideoRelease()
         MediaPlaybackService.stop(appContext)
         window?.render()
     }
 
     private fun openVideo(url: String) {
         // A fresh session each time: back then runs out at the video the list opened.
+        cancelIdleVideoRelease()
+        suspendedVideoUrl = null
         resetMedia()
         video?.session?.close()
         val page = open(Screen.VIDEO)
@@ -474,8 +503,120 @@ class Browser private constructor(
         feedGrace = true
         mainHandler.postDelayed(endFeedGrace, FEED_GRACE_MS)
         activate()
+        syncIdleVideoRelease()
         page.session.loadUri(url)
         window?.render()
+    }
+
+    private fun restoreVideo(url: String) {
+        cancelIdleVideoRelease()
+        suspendedVideoUrl = null
+        resetMedia()
+        val page = open(Screen.VIDEO)
+        extension?.let { page.session.webExtensionController.setMessageDelegate(it, videoMessages, NATIVE_APP) }
+        video = page
+        front = Screen.VIDEO
+        page.session.loadUri(url)
+    }
+
+    private fun restoreSuspendedVideo() {
+        when (
+            val action =
+                idleVideoRestoreAction(
+                    windowVisible = window != null,
+                    front = front,
+                    hasVideo = video != null,
+                    hasPopup = popup != null,
+                    suspendedVideoUrl = suspendedVideoUrl,
+                )
+        ) {
+            IdleVideoRestoreAction.None -> {
+                return
+            }
+
+            is IdleVideoRestoreAction.Restore -> {
+                restoreVideo(action.url)
+            }
+
+            IdleVideoRestoreAction.FallbackToFeed -> {
+                suspendedVideoUrl = null
+                front = Screen.FEED
+            }
+        }
+    }
+
+    private fun syncIdleVideoRelease() {
+        when (
+            idleVideoTimerAction(
+                windowVisible = window != null,
+                pip = inPip,
+                hasVideo = video != null,
+                mediaPlaying = mediaPlaying,
+                timerArmed = idleVideoDeadlineElapsedMs != null,
+            )
+        ) {
+            IdleVideoTimerAction.SCHEDULE -> scheduleIdleVideoRelease()
+            IdleVideoTimerAction.CANCEL -> cancelIdleVideoRelease()
+            IdleVideoTimerAction.KEEP -> Unit
+        }
+    }
+
+    private fun scheduleIdleVideoRelease() {
+        val delayMs = idleVideoReleaseDelayMs.coerceAtLeast(0L)
+        val deadline = SystemClock.elapsedRealtime() + delayMs
+        idleVideoDeadlineElapsedMs = deadline
+        mainHandler.removeCallbacks(releaseIdleVideo)
+        mainHandler.postDelayed(releaseIdleVideo, delayMs)
+        runCatching {
+            alarmManager.set(AlarmManager.ELAPSED_REALTIME, deadline, idleVideoAlarmIntent)
+        }
+    }
+
+    private fun cancelIdleVideoRelease() {
+        if (idleVideoDeadlineElapsedMs == null) return
+        idleVideoDeadlineElapsedMs = null
+        mainHandler.removeCallbacks(releaseIdleVideo)
+        runCatching {
+            alarmManager.cancel(idleVideoAlarmIntent)
+        }
+    }
+
+    internal fun onIdleVideoReleaseTimeout() {
+        val now = SystemClock.elapsedRealtime()
+        val deadline = idleVideoDeadlineElapsedMs
+        val page = video
+        when (
+            val outcome =
+                idleVideoTimeoutOutcome(
+                    windowVisible = window != null,
+                    pip = inPip,
+                    hasVideo = page != null,
+                    mediaPlaying = mediaPlaying,
+                    videoUrl = page?.url,
+                    failedUrl = page?.failure?.url,
+                    nowElapsedMs = now,
+                    deadlineElapsedMs = deadline,
+                )
+        ) {
+            IdleVideoTimeoutOutcome.Ignore -> {
+                val stillEligible = window == null && !inPip && page != null && !mediaPlaying
+                if (!stillEligible || deadline == null) {
+                    cancelIdleVideoRelease()
+                }
+            }
+
+            is IdleVideoTimeoutOutcome.Release -> {
+                cancelIdleVideoRelease()
+                mainHandler.removeCallbacks(endFeedGrace)
+                feedGrace = false
+                resetMedia()
+                page?.session?.close()
+                video = null
+                suspendedVideoUrl = outcome.savedUrl
+                front = outcome.nextFront
+                activate()
+            }
+        }
     }
 
     /** The window the engine is about to fill for a page of the list. The engine opens its session. */
@@ -491,10 +632,14 @@ class Browser private constructor(
     private fun closePopup() {
         popup?.session?.close()
         popup = null
+        restoreSuspendedVideo()
         activate()
+        syncIdleVideoRelease()
     }
 
     private fun closeVideo() {
+        cancelIdleVideoRelease()
+        suspendedVideoUrl = null
         mainHandler.removeCallbacks(endFeedGrace)
         feedGrace = false
         resetMedia()
@@ -570,6 +715,7 @@ class Browser private constructor(
                     session: GeckoSession,
                     request: NavigationDelegate.LoadRequest,
                 ): GeckoResult<AllowOrDeny> {
+                    if (screen == Screen.VIDEO && video !== page) return GeckoResult.deny()
                     val newWindow = request.target == NavigationDelegate.TARGET_WINDOW_NEW
                     val allow =
                         when (val route = route(screen, request.uri, newWindow)) {
@@ -638,6 +784,7 @@ class Browser private constructor(
                     uri: String?,
                     error: WebRequestError,
                 ): GeckoResult<String>? {
+                    if (screen == Screen.VIDEO && video !== page) return null
                     if (page.turnedAway) {
                         page.turnedAway = false
                     } else if (uri != null) {
@@ -692,6 +839,7 @@ class Browser private constructor(
                     session: GeckoSession,
                     fullScreen: Boolean,
                 ) {
+                    if (screen == Screen.VIDEO && video !== page) return
                     page.fullScreen = fullScreen
                     window?.render()
                 }
@@ -711,6 +859,7 @@ class Browser private constructor(
                 // cannot answer the list any more: it goes, and the list may ask again.
                 private fun reopen() {
                     if (screen == Screen.POPUP) return onCloseRequest(session)
+                    if (screen == Screen.VIDEO && video !== page) return
                     page.fullScreen = false
                     page.reloading = false
                     page.stage = false
@@ -753,6 +902,7 @@ class Browser private constructor(
                         if (video !== page) return
                         resetMedia()
                         activate()
+                        syncIdleVideoRelease()
                         window?.render()
                     }
 
@@ -776,6 +926,7 @@ class Browser private constructor(
                         this@Browser.mediaSession = mediaSession
                         mediaPlaying = true
                         activate()
+                        syncIdleVideoRelease()
                         syncPlaybackService()
                         window?.render()
                     }
@@ -787,6 +938,7 @@ class Browser private constructor(
                         if (video !== page) return
                         mediaPlaying = false
                         activate()
+                        syncIdleVideoRelease()
                         syncPlaybackService()
                         window?.render()
                     }
@@ -798,6 +950,7 @@ class Browser private constructor(
                         if (video !== page) return
                         mediaPlaying = false
                         activate()
+                        syncIdleVideoRelease()
                         MediaPlaybackService.stop(appContext)
                         window?.render()
                     }
@@ -885,9 +1038,15 @@ class Browser private constructor(
         private const val EXTENSION = "resource://android/assets/extension/"
         private const val NATIVE_APP = "browser"
         private const val FEED_GRACE_MS = 3_000L
+        private const val IDLE_VIDEO_ALARM_REQUEST_CODE = 20
 
         private var instance: Browser? = null
 
         fun of(context: Context): Browser = instance ?: Browser(context.applicationContext).also { instance = it }
+
+        /** Fires the idle release check when woken by the background alarm without cold-starting Gecko. */
+        fun releaseIdleVideoIfRunning() {
+            instance?.onIdleVideoReleaseTimeout()
+        }
     }
 }
